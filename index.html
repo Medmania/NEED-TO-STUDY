@@ -144,15 +144,15 @@
     <div id="view-login" class="auth-card">
       <i class="fa-solid fa-shield-halved" style="font-size:3rem;color:var(--primary);margin-bottom:15px;"></i>
       <h2 class="auth-title">Staff Portal Login</h2>
-      <p class="auth-desc">Sign in with your verified Google account to access clinical laboratory records.</p>
+      <p class="auth-desc">Sign in with your Google account to access clinical laboratory records.</p>
       <button class="btn-google" onclick="loginWithGoogle()">
         <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="18" height="18" alt="Google"> Continue with Google
       </button>
     </div>
     
     <div id="view-onboarding" class="auth-card" style="display:none;">
-      <h2 class="auth-title">Complete Your Profile</h2>
-      <p class="auth-desc">Please provide your hospital posting details for account verification.</p>
+      <h2 class="auth-title">Complete Staff Details</h2>
+      <p class="auth-desc">Please provide your details below for user registration and logging.</p>
       <div class="form-group"><label>Full Name:</label><input type="text" id="regFullName" placeholder="Dr. Name"></div>
       <div class="form-group"><label>Designation:</label>
         <select id="regDesignation">
@@ -164,15 +164,30 @@
           <option value="Lab Technician">Lab Technician</option>
         </select>
       </div>
-      <div class="form-group"><label>Primary Department / Unit:</label><select id="regDepartment"></select></div>
-      <button class="btn-submit" onclick="submitProfile()"><i class="fa-solid fa-paper-plane"></i> Submit for Approval</button>
+      <div class="form-group"><label>Department / Batch Posting:</label>
+        <select id="regDepartment">
+          <option value="Pediatrics">Pediatrics</option>
+          <option value="Medicine">Medicine</option>
+          <option value="Surgery">Surgery</option>
+          <option value="Obstetrics & Gynecology">Obstetrics & Gynecology</option>
+          <option value="Orthopedics">Orthopedics</option>
+          <option value="Casualty / Emergency">Casualty / Emergency</option>
+          <option value="ENT">ENT</option>
+          <option value="Ophthalmology">Ophthalmology</option>
+          <option value="Anesthesia / ICU">Anesthesia / ICU</option>
+          <option value="Dermatology">Dermatology</option>
+          <option value="Psychiatry">Psychiatry</option>
+          <option value="Other">Other Posting</option>
+        </select>
+      </div>
+      <button class="btn-submit" onclick="submitProfile()"><i class="fa-solid fa-right-to-bracket"></i> Continue to Portal</button>
     </div>
 
     <div id="view-pending" class="auth-card" style="display:none;">
-      <i class="fa-solid fa-clock-rotate-left" style="font-size:3rem;color:var(--warning);margin-bottom:15px;"></i>
-      <h2 class="auth-title">Approval Pending</h2>
-      <p class="auth-desc" id="pendingMsg">Your profile has been submitted. The Administrator will review and activate your access.</p>
-      <button class="btn-submit" style="background:var(--bg);color:var(--text-main);border:1px solid var(--surface-border);" onclick="checkUserSession()"><i class="fa-solid fa-rotate"></i> Check Status</button>
+      <i class="fa-solid fa-user-lock" style="font-size:3rem;color:var(--danger);margin-bottom:15px;"></i>
+      <h2 class="auth-title">Access Restricted</h2>
+      <p class="auth-desc" id="pendingMsg">Your account access has been restricted by the Administrator.</p>
+      <button class="btn-submit" style="background:var(--bg);color:var(--text-main);border:1px solid var(--surface-border);" onclick="logout()"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
     </div>
 
     <div id="view-main" style="display:none;">
@@ -251,7 +266,7 @@
 
       <div id="tab-admin" class="panel">
         <div class="card">
-          <div class="card-title"><i class="fa-solid fa-users-gear"></i> User Approvals & Role Management</div>
+          <div class="card-title"><i class="fa-solid fa-users-gear"></i> User Directory & Access Management</div>
           <table class="admin-table">
             <thead><tr><th>User Details</th><th>Posting / Dept</th><th>Status / Role</th><th>Actions</th></tr></thead>
             <tbody id="adminUserTableBody"><tr><td colspan="4">Loading registered staff...</td></tr></tbody>
@@ -451,11 +466,50 @@ async function checkUserSession(){
     if(sessionError||!session){showView('view-login');return;}
     currentUser=session.user;
     const{data:profile}=await _supabaseClient.from('profiles').select('*').eq('id',currentUser.id).maybeSingle();
+    
+    // Show onboarding if new user has no profile details saved
     if(!profile){showView('view-onboarding');return;}
     currentProfile=profile;
-    if(profile.status==='pending'){showView('view-pending');return;}
+
+    // Reject / Restriction gate if explicitly blocked by admin
+    if(profile.status==='rejected'||profile.status==='banned'){
+      document.getElementById('pendingMsg').innerText = "Your account access has been restricted by the Administrator.";
+      showView('view-pending');
+      return;
+    }
+
+    // Direct access granted for active/approved users
     setupMainApp();
   }catch(e){showView('view-login');}
+}
+
+async function submitProfile(){
+  const fullName = document.getElementById('regFullName').value.trim();
+  const designation = document.getElementById('regDesignation').value;
+  const department = document.getElementById('regDepartment').value;
+
+  if(!fullName){
+    alert("Please enter your full name.");
+    return;
+  }
+
+  const profileData = {
+    id: currentUser.id,
+    email: currentUser.email,
+    full_name: fullName,
+    designation: designation,
+    department: department,
+    status: 'approved',
+    role: 'viewer',
+    created_at: new Date().toISOString()
+  };
+
+  const { error } = await _supabaseClient.from('profiles').upsert(profileData);
+  if(error){
+    alert("Profile setup failed: " + error.message);
+  } else {
+    await checkUserSession();
+  }
 }
 
 function showView(viewId){
@@ -1135,7 +1189,6 @@ async function uploadBatchDirect() {
     return;
   }
 
-  // Create full timestamp if selecting today's date
   let uploadTimestamp = selectedDateVal;
   const now = new Date();
   const todayStr = now.toISOString().split('T')[0];
