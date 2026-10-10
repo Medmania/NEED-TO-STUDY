@@ -73,7 +73,7 @@
     .upload-zone-container{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:15px;}
     .upload-zone{border:2px dashed var(--primary);background:var(--bg);border-radius:var(--radius);padding:24px 15px;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;}
     .preview-tray{display:flex;gap:10px;overflow-x:auto;padding:10px 0}
-    .thumb-box{position:relative;width:80px;height:80px;border-radius:8px;overflow:hidden;flex-shrink:0;border:1px solid var(--surface-border)}
+    .thumb-box{position:relative;width:80px;height:80px;border-radius:8px;overflow:hidden;flex-shrink:0;border:1px solid var(--surface-border);cursor:pointer;}
     .thumb-box img{width:100%;height:100%;object-fit:cover}
     .thumb-box .page-badge{position:absolute;bottom:2px;left:2px;background:rgba(0,0,0,0.7);color:white;font-size:10px;padding:1px 4px;border-radius:4px;font-weight:600;}
     .thumb-remove{position:absolute;top:2px;right:2px;background:rgba(239,68,68,.9);color:#fff;border:none;border-radius:50%;width:18px;height:18px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px;}
@@ -229,20 +229,20 @@
             </div>
             <div class="form-group">
               <label>Register Category:</label>
-              <select id="uploadRegisterCategory"></select>
+              <select id="uploadRegisterCategory" onchange="autoSaveDraft()"></select>
             </div>
           </div>
 
           <div style="display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:15px;">
             <div class="form-group">
               <label>Collection Date:</label>
-              <input type="date" id="uploadDate">
+              <input type="date" id="uploadDate" onchange="autoSaveDraft()">
             </div>
           </div>
 
           <div class="form-group">
             <label style="color:var(--danger);">Batch Title / Serial Range (Compulsory *):</label>
-            <input type="text" id="batchDescription" placeholder="e.g. 1-300 or Emergency CBC Batch 1" required>
+            <input type="text" id="batchDescription" placeholder="e.g. 1-300 or Emergency CBC Batch 1" required oninput="autoSaveDraft()">
           </div>
 
           <div class="upload-zone-container">
@@ -272,6 +272,23 @@
             <tbody id="adminUserTableBody"><tr><td colspan="4">Loading registered staff...</td></tr></tbody>
           </table>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CAPTURED THUMBNAIL ENLARGED PREVIEW MODAL -->
+  <div class="modal" id="imagePreviewModal">
+    <div style="width:100vw;height:100vh;display:flex;flex-direction:column;justify-content:space-between;background:#000;position:relative;">
+      <div style="padding:16px;background:rgba(0,0,0,0.85);color:#fff;display:flex;justify-content:space-between;align-items:center;z-index:10;">
+        <h3 id="imagePreviewTitle" style="font-size:1rem;color:#38bdf8;">Photo Preview</h3>
+        <button class="tool-btn" onclick="closeImagePreviewModal()"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div style="flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:12px;">
+        <img id="imagePreviewTarget" src="" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;">
+      </div>
+      <div style="padding:16px;background:rgba(0,0,0,0.9);display:flex;justify-content:space-between;align-items:center;z-index:10;">
+        <button class="btn-action btn-del" style="padding:10px 16px;font-size:13px;" onclick="deletePreviewedPhoto()"><i class="fa-solid fa-trash"></i> Delete Photo</button>
+        <button class="btn-submit" style="width:auto;padding:10px 20px;" onclick="closeImagePreviewModal()"><i class="fa-solid fa-check"></i> Done</button>
       </div>
     </div>
   </div>
@@ -394,6 +411,127 @@ function pushModalState(modalId) {
 }
 
 // ==========================================
+// LOCAL DRAFT AUTO-SAVE & RECOVERY SYSTEM
+// ==========================================
+const DRAFT_KEY = "LNJP_LABHUB_DRAFT_BATCH";
+
+function autoSaveDraft() {
+  if (!capturedImages || !capturedImages.length) {
+    localStorage.removeItem(DRAFT_KEY);
+    hideDraftBanner();
+    return;
+  }
+  const draftData = {
+    windowType: document.getElementById('uploadWindowType')?.value || 'Window 1',
+    category: document.getElementById('uploadRegisterCategory')?.value || '',
+    date: document.getElementById('uploadDate')?.value || '',
+    description: document.getElementById('batchDescription')?.value || '',
+    images: capturedImages,
+    savedAt: new Date().toISOString()
+  };
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draftData));
+  } catch (e) {
+    console.warn("Storage quota exceeded for local draft auto-save.", e);
+  }
+}
+
+function checkForUnsavedDraft() {
+  const saved = localStorage.getItem(DRAFT_KEY);
+  if (!saved) return;
+  try {
+    const draft = JSON.parse(saved);
+    if (draft.images && draft.images.length > 0) {
+      showDraftBanner(draft);
+    }
+  } catch(e) {
+    localStorage.removeItem(DRAFT_KEY);
+  }
+}
+
+function showDraftBanner(draft) {
+  let banner = document.getElementById('draftRecoveryBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'draftRecoveryBanner';
+    banner.style.cssText = `
+      background: #fef3c7; border: 1px solid #f59e0b; color: #92400e;
+      padding: 12px 16px; border-radius: 10px; margin-bottom: 15px;
+      display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600;
+    `;
+    const card = document.getElementById('uploadDeskCard');
+    if (card) card.prepend(banner);
+  }
+  const timeStr = formatDateDisplay(draft.savedAt);
+  banner.innerHTML = `
+    <div>
+      <i class="fa-solid fa-triangle-exclamation" style="color:#d97706;"></i>
+      <span>Unsaved draft (${draft.images.length} photos saved ${timeStr})</span>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button onclick="restoreDraft()" style="background:#d97706;color:#fff;border:none;padding:6px 10px;border-radius:6px;font-weight:700;cursor:pointer;">Restore</button>
+      <button onclick="discardDraft()" style="background:transparent;color:#92400e;border:1px solid #d97706;padding:6px 10px;border-radius:6px;font-weight:600;cursor:pointer;">Discard</button>
+    </div>
+  `;
+}
+
+function hideDraftBanner() {
+  const banner = document.getElementById('draftRecoveryBanner');
+  if (banner) banner.remove();
+}
+
+function restoreDraft() {
+  const saved = localStorage.getItem(DRAFT_KEY);
+  if (!saved) return;
+  const draft = JSON.parse(saved);
+  
+  capturedImages = draft.images || [];
+  if (draft.windowType) document.getElementById('uploadWindowType').value = draft.windowType;
+  updateUploadCategoryOptions();
+  if (draft.category) document.getElementById('uploadRegisterCategory').value = draft.category;
+  if (draft.date) document.getElementById('uploadDate').value = draft.date;
+  if (draft.description) document.getElementById('batchDescription').value = draft.description;
+
+  renderThumbnailTray();
+  hideDraftBanner();
+}
+
+function discardDraft() {
+  capturedImages = [];
+  localStorage.removeItem(DRAFT_KEY);
+  renderThumbnailTray();
+  hideDraftBanner();
+}
+
+// ==========================================
+// PHOTO PREVIEW LIGHTBOX HANDLER
+// ==========================================
+let previewingIndex = -1;
+
+function openImagePreview(index) {
+  if (index < 0 || index >= capturedImages.length) return;
+  previewingIndex = index;
+  document.getElementById('imagePreviewTitle').innerText = `Page ${index + 1} Preview`;
+  document.getElementById('imagePreviewTarget').src = capturedImages[index];
+  document.getElementById('imagePreviewModal').classList.add('active');
+  pushModalState('imagePreviewModal');
+}
+
+function closeImagePreviewModal() {
+  document.getElementById('imagePreviewModal').classList.remove('active');
+  previewingIndex = -1;
+}
+
+function deletePreviewedPhoto() {
+  if (previewingIndex >= 0 && previewingIndex < capturedImages.length) {
+    capturedImages.splice(previewingIndex, 1);
+    autoSaveDraft();
+    renderThumbnailTray();
+    closeImagePreviewModal();
+  }
+}
+
+// ==========================================
 // MAIN LABHUB APPLICATION CODE
 // ==========================================
 const SUPABASE_URL="https://leytpfrbrvrsihowgcwg.supabase.co";
@@ -418,6 +556,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
     if(event==='SIGNED_OUT')showView('view-login');
   });
   await checkUserSession();
+  setTimeout(checkForUnsavedDraft, 600);
 });
 
 function getDirectImageUrl(url){
@@ -603,6 +742,7 @@ function updateUploadCategoryOptions(){
   const catSelect = document.getElementById('uploadRegisterCategory');
   const cats = WINDOW_CATEGORIES[win] || [];
   catSelect.innerHTML = cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  autoSaveDraft();
 }
 
 function switchTab(tab){
@@ -1080,6 +1220,7 @@ async function captureSnap() {
   const compressedB64 = await compressBase64(fullB64);
   
   capturedImages.push(compressedB64);
+  autoSaveDraft();
   updateCameraUI();
   renderThumbnailTray();
 }
@@ -1153,6 +1294,7 @@ async function handleFileSelection(e) {
     const base64 = await compressImage(files[i]);
     capturedImages.push(base64);
   }
+  autoSaveDraft();
   statusText.innerText = "";
   renderThumbnailTray();
   e.target.value = "";
@@ -1164,16 +1306,17 @@ function renderThumbnailTray() {
   capturedImages.forEach((base64, index) => {
     const box = document.createElement('div');
     box.className = 'thumb-box';
+    box.onclick = () => openImagePreview(index);
     box.innerHTML = `
       <img src="${base64}">
       <span class="page-badge">P${index + 1}</span>
-      <button class="thumb-remove" onclick="capturedImages.splice(${index}, 1); renderThumbnailTray();">×</button>
+      <button class="thumb-remove" onclick="event.stopPropagation(); capturedImages.splice(${index}, 1); renderThumbnailTray(); autoSaveDraft();">×</button>
     `;
     tray.appendChild(box);
   });
 }
 
-// UPLOAD BATCH WITH ISO TIMESTAMP INCLUDING TIME
+// UPLOAD BATCH WITH TIMEOUT & NON-DESTRUCTIVE RETRY FLOW
 async function uploadBatchDirect() {
   if (!capturedImages.length) return alert("Capture or select photos first!");
 
@@ -1198,24 +1341,23 @@ async function uploadBatchDirect() {
 
   const statusText = document.getElementById('uploadStatusText');
   const btn = document.getElementById('btnUpload');
-
   const totalImages = capturedImages.length;
+
   btn.disabled = true;
+  btn.style.background = "var(--primary)";
+  btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Uploading (${totalImages} pages)...`;
+  statusText.style.color = "var(--primary)";
+  statusText.innerText = `⚡ Uploading batch (${totalImages} pages)... Please wait.`;
+
+  // 45-second timeout controller for spotty networks
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
-    statusText.innerText = `⚡ Uploading page 1/${totalImages}...`;
-    
-    let stepCount = 1;
-    const progressInterval = setInterval(() => {
-      if (stepCount < totalImages) {
-        stepCount++;
-        statusText.innerText = `⚡ Uploading page ${stepCount}/${totalImages}...`;
-      }
-    }, 600);
-
     const response = await fetch(SCRIPT_URL, {
       method: "POST",
       redirect: "follow",
+      signal: controller.signal,
       body: JSON.stringify({
         action: "upload_batch",
         window: windowType,
@@ -1226,28 +1368,45 @@ async function uploadBatchDirect() {
       })
     });
 
-    clearInterval(progressInterval);
+    clearTimeout(timeoutId);
     const res = await response.json();
     
     if (res.status === "success") {
+      statusText.style.color = "var(--success)";
       statusText.innerText = `✅ Upload complete! (${totalImages}/${totalImages} pages saved)`;
+      
+      // Clear draft & state ONLY on verified success
       capturedImages = [];
+      localStorage.removeItem(DRAFT_KEY);
       descriptionInput.value = "";
       renderThumbnailTray();
+      hideDraftBanner();
+
       setTimeout(() => {
         statusText.innerText = "";
+        btn.disabled = false;
+        btn.innerHTML = `<i class="fa-solid fa-paper-plane"></i> Upload Batch`;
         switchTab('search');
         fetchDatabase(true);
       }, 1200);
     } else {
-      alert("Upload failed: " + res.message);
-      statusText.innerText = "❌ Upload failed.";
+      throw new Error(res.message || "Server rejected the upload.");
     }
   } catch (err) {
-    alert("Upload failed: " + err.message);
-    statusText.innerText = "❌ Upload failed.";
-  } finally {
+    clearTimeout(timeoutId);
+    console.error("Upload Error:", err);
+    
+    // Photos remain intact in capturedImages and LocalStorage draft!
+    statusText.style.color = "var(--danger)";
+    if (err.name === 'AbortError') {
+      statusText.innerText = "⚠️ Connection timeout. Check network and tap Retry Upload below.";
+    } else {
+      statusText.innerText = `❌ Upload failed: ${err.message || "Network Error"}. Your photos are preserved safely below.`;
+    }
+
     btn.disabled = false;
+    btn.style.background = "var(--warning)";
+    btn.innerHTML = `<i class="fa-solid fa-rotate-right"></i> Retry Uploading Batch (${totalImages} Pages Preserved)`;
   }
 }
 </script>
