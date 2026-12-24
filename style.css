@@ -245,3 +245,9 @@ img{max-width:100%}
 #scrollBtn{position:absolute;right:14px;bottom:82px;width:42px;height:42px;border-radius:50%;background:#fff;color:var(--green2);font-size:20px;box-shadow:0 3px 12px rgba(0,0,0,.22);z-index:7;display:grid;place-items:center;animation:enter .18s var(--ease) both}
 #scrollBtn.hidden{display:none}
 #app{position:relative}
+
+/* v2.1 */
+#composerHost{flex:none;background:#f0f2f5}
+.install-pill{margin-left:auto;background:rgba(255,255,255,.18);color:#fff;font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;white-space:nowrap;transition:transform .12s var(--ease),background .15s}
+.install-pill:active{transform:scale(.94);background:rgba(255,255,255,.32)}
+.bub[data-mk] { touch-action: pan-y; }

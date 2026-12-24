@@ -1,5 +1,5 @@
 /* NEED TO STUDY! service worker — network first, cache fallback */
-var CACHE = 'nts-v3';
+var CACHE = 'nts-v4';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {
