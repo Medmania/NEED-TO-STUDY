@@ -14,20 +14,25 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <div id="app">
   <header id="hdr"></header>
   <main id="main"></main>
+  <div id="scrubber" class="hidden"><div id="scrubTrack"><div id="scrubThumb"></div></div><div id="scrubLabel"></div></div>
   <div id="composerHost"></div>
   <nav id="tabs"></nav>
 </div>
 <button id="scrollBtn" class="hidden" data-act="scroll-bottom" aria-label="Jump to latest">&#8595;</button>
+<div id="searchOverlay" class="hidden">
+  <div class="sbar"><input id="searchIn" placeholder="Search messages…" autocomplete="off" autocapitalize="off"><button data-act="search-close">Cancel</button></div>
+  <div id="searchResults"></div>
+</div>
 <div id="sheet" class="hidden"></div>
 <div id="overlay" class="hidden"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
-<script src="config.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="config.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

@@ -52,6 +52,15 @@
     chatLastDay: ''
   };
 
+  var ICON = {
+    clip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21.4 11.05l-9.2 9.2a5 5 0 0 1-7.07-7.07l9.2-9.2a3.33 3.33 0 0 1 4.71 4.71l-9.2 9.2a1.67 1.67 0 0 1-2.36-2.36l8.5-8.5"/></svg>',
+    mic: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>',
+    media: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11h-4v-2h2V7h2z"/></svg>'
+  };
+
   /* ---------------- helpers ---------------- */
   function mem(id) {
     for (var i = 0; i < S.members.length; i++) if (S.members[i].id === id) return S.members[i];
@@ -293,14 +302,17 @@
     return null;
   }
 
-  function uploadImage(file) {
-    var ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+  function uploadFile(file, forcedName) {
+    var name = forcedName || file.name || ('file-' + Date.now());
+    var ext = (name.split('.').pop() || 'bin').toLowerCase();
     var path = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext;
-    return sb.storage.from('media').upload(path, file, { contentType: file.type || 'image/jpeg' })
+    var type = file.type || 'application/octet-stream';
+    return sb.storage.from('media').upload(path, file, { contentType: type })
       .then(function (res) {
         if (res.error) throw res.error;
         return sb.storage.from('media').getPublicUrl(path).data.publicUrl;
-      });
+      })
+      .then(function (url) { return { url: url, name: name, type: type, isImage: type.indexOf('image/') === 0 }; });
   }
 
   function sendGroup(text, forceAnswerTo) {
@@ -315,8 +327,10 @@
 
     var tmpId = -Date.now();
     var tmp = {
-      id: tmpId, member_id: S.me.id, body: body, image_url: null, kind: kind, parent_id: parent,
-      reply_to: replyTo, created_at: new Date().toISOString(), accepted: false, _pending: true
+      id: tmpId, member_id: S.me.id, body: body, image_url: null, file_url: null,
+      file_name: file ? file.name : null, file_type: file ? file.type : null,
+      kind: kind, parent_id: parent, reply_to: replyTo,
+      created_at: new Date().toISOString(), accepted: false, _pending: true
     };
     S.messages.push(tmp);
     S.pendingImage = null; S.replyTo = null;
@@ -324,10 +338,14 @@
     var ta = $('msgIn'); if (ta) { ta.value = ''; ta.style.height = 'auto'; }
     setTyping(false);
 
-    (file ? uploadImage(file) : Promise.resolve(null)).then(function (url) {
+    (file ? uploadFile(file) : Promise.resolve(null)).then(function (att) {
       return sb.from('messages').insert({
-        member_id: S.me.id, body: body, image_url: url, kind: kind, parent_id: parent,
-        reply_to: replyTo, created_at: tmp.created_at
+        member_id: S.me.id, body: body,
+        image_url: att && att.isImage ? att.url : null,
+        file_url: att && !att.isImage ? att.url : null,
+        file_name: att ? att.name : null,
+        file_type: att ? att.type : null,
+        kind: kind, parent_id: parent, reply_to: replyTo, created_at: tmp.created_at
       }).select().single();
     }).then(function (res) {
       if (res.error) throw res.error;
@@ -339,6 +357,36 @@
       S.messages = S.messages.filter(function (x) { return x.id !== tmpId; });
       reindex(); render(true);
       toast('Could not send: ' + (e.message || e));
+    });
+  }
+
+  function sendVoice(blob) {
+    if (!S.me) return;
+    var ext = blob.type.indexOf('mp4') >= 0 ? 'm4a' : 'webm';
+    var name = 'voice-' + Date.now() + '.' + ext;
+    var tmpId = -Date.now();
+    var tmp = {
+      id: tmpId, member_id: S.me.id, body: '', image_url: null, file_url: null,
+      file_name: name, file_type: blob.type || 'audio/webm', kind: 'chat',
+      parent_id: lastQuestion(), reply_to: null,
+      created_at: new Date().toISOString(), accepted: false, _pending: true
+    };
+    S.messages.push(tmp); reindex(); render(true);
+    uploadFile(blob, name).then(function (att) {
+      return sb.from('messages').insert({
+        member_id: S.me.id, body: '', file_url: att.url, file_name: name,
+        file_type: att.type, kind: 'chat', parent_id: tmp.parent_id, created_at: tmp.created_at
+      }).select().single();
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      S.messages = S.messages.filter(function (x) { return x.id !== tmpId; });
+      if (!S.messages.some(function (x) { return x.id === res.data.id; })) S.messages.push(res.data);
+      S.messages.sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at) || a.id - b.id; });
+      reindex(); render(true);
+    }).catch(function (e) {
+      S.messages = S.messages.filter(function (x) { return x.id !== tmpId; });
+      reindex(); render(true);
+      toast('Voice message failed: ' + (e.message || e));
     });
   }
 
@@ -499,10 +547,19 @@
       else { t = 'People'; sub = S.members.length + ' members'; }
     } else { t = 'Me'; sub = CFG.VERSION; }
 
+    var tools = '';
+    if (S.tab === 'chats' && (S.chatView === 'group' || (S.chatView === 'dm' && S.dmWith))) {
+      tools = '<div class="hdr-tools">' +
+        '<button class="icon-btn" data-act="open-search" aria-label="Search">' + ICON.search + '</button>' +
+        '<button class="icon-btn" data-act="open-media" aria-label="Media and files">' + ICON.media + '</button>' +
+        '<button class="icon-btn" data-act="open-dates" aria-label="Jump to date">' + ICON.clock + '</button>' +
+        '</div>';
+    }
     $('hdr').innerHTML = '<div class="hdr-in">' +
       (back ? '<button class="icon-btn" data-act="back">&#8249;</button>' : '') +
       (av || '') +
       '<div class="hdr-txt"><div class="hdr-t">' + esc(t) + '</div><div class="hdr-s">' + esc(sub) + '</div></div>' +
+      tools +
       (!back && !STANDALONE ? '<button class="install-pill" data-act="install">Install</button>' : '') +
       '</div>';
   }
@@ -588,6 +645,30 @@
       '<span class="qtext">' + esc(snippet(text, 80)) + '</span></span></button>';
   }
 
+  function docExt(name) {
+    var p = String(name || '').split('.');
+    return p.length > 1 ? p.pop().toUpperCase().slice(0, 4) : 'FILE';
+  }
+  function attachmentHTML(m) {
+    var out = '';
+    if (m.image_url) {
+      out += '<img class="bub-img" src="' + esc(m.image_url) + '" loading="lazy" data-act="lightbox" data-src="' + esc(m.image_url) + '" alt="">';
+    }
+    if (m.file_url) {
+      var t = m.file_type || '';
+      if (t.indexOf('audio/') === 0) {
+        out += '<div class="voice"><span class="voice-ic">🎤</span><audio controls preload="metadata" src="' + esc(m.file_url) + '"></audio></div>';
+      } else if (t.indexOf('image/') === 0) {
+        out += '<img class="bub-img" src="' + esc(m.file_url) + '" loading="lazy" data-act="lightbox" data-src="' + esc(m.file_url) + '" alt="">';
+      } else {
+        out += '<a class="doc" href="' + esc(m.file_url) + '" target="_blank" rel="noopener" download="' + esc(m.file_name || '') + '">' +
+          '<span class="doc-ic">' + esc(docExt(m.file_name)) + '</span>' +
+          '<span class="doc-meta"><b>' + esc(m.file_name || 'File') + '</b><i>tap to open</i></span></a>';
+      }
+    }
+    return out;
+  }
+
   function bubbleHTML(m, cont, isNew) {
     var u = mem(m.member_id);
     var mine = m.member_id === S.me.id;
@@ -607,7 +688,7 @@
       (mine || cont ? '' : '<div class="who" style="color:' + esc(u.color) + '">' + esc(u.name) + '</div>') +
       quoteBlock(m, 'g') +
       (q ? '<div class="quote ctx"><span class="qbar"></span><span class="qbody"><b>↳ question</b><span class="qtext">' + esc(snippet(q.body || 'photo', 70)) + '</span></span></div>' : '') +
-      (m.image_url ? '<img class="bub-img" src="' + esc(m.image_url) + '" loading="lazy" data-act="lightbox" data-src="' + esc(m.image_url) + '" alt="">' : '') +
+      attachmentHTML(m) +
       (m.body ? '<div class="txt">' + esc(m.body) + '</div>' : '') +
       (st ? '<div class="qmeta"><span class="pill ' + st + '">' + label(st) + '</span>' +
         (ans ? '<span class="ansn">' + ans + ' answer' + (ans > 1 ? 's' : '') + '</span>' : '') + '</div>' : '') +
@@ -685,8 +766,9 @@
       S.composerMode = mode;
       host.innerHTML = '<div id="strips"></div>' +
         '<div class="composer">' +
-        (mode === 'group' ? '<label class="attach">&#128247;<input type="file" accept="image/*" id="fileIn" hidden></label>' : '') +
+        (mode === 'group' ? '<label class="attach">' + ICON.clip + '<input type="file" id="fileIn" hidden></label>' : '') +
         '<textarea id="msgIn" rows="1" placeholder="' + (mode === 'group' ? 'Message ' + CFG.GROUP_NAME : 'Message') + '"></textarea>' +
+        (mode === 'group' ? '<button class="mic" id="micBtn" data-act="mic" aria-label="Record voice">' + ICON.mic + '</button>' : '') +
         '<button class="send" id="sendBtn" data-act="send" data-mode="' + mode + '">&#10148;</button>' +
         '</div>';
     }
@@ -701,10 +783,57 @@
         '<button class="x" data-act="cancel-reply">&#10005;</button></div>';
     }
     if (S.pendingImage) {
-      html += '<div class="attstrip"><img src="' + URL.createObjectURL(S.pendingImage) + '" alt=""><span>' + esc(S.pendingImage.name) + '</span><button class="x" data-act="clear-img">remove</button></div>';
+      var isImg = (S.pendingImage.type || '').indexOf('image/') === 0;
+      html += '<div class="attstrip">' +
+        (isImg ? '<img src="' + URL.createObjectURL(S.pendingImage) + '" alt="">' : '<span class="doc-ic sm">' + esc(docExt(S.pendingImage.name)) + '</span>') +
+        '<span>' + esc(S.pendingImage.name) + '</span><button class="x" data-act="clear-img">remove</button></div>';
+    }
+    if (S.recording) {
+      html += '<div class="recstrip"><span class="recdot"></span>Recording <b id="recTime">0:00</b>' +
+        '<span class="rec-hint">tap &#9209; to send</span></div>';
     }
     el.innerHTML = html;
+    var mb = $('micBtn');
+    if (mb) { mb.innerHTML = S.recording ? ICON.stop : ICON.mic; mb.classList.toggle('rec', !!S.recording); }
   }
+
+  /* ---------- voice recording ---------- */
+  var recorder = null, recChunks = [], recStart = 0, recTimer = null;
+
+  function startRec() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      toast('Recording not supported on this browser'); return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      recChunks = [];
+      var mime = '';
+      if (window.MediaRecorder.isTypeSupported) {
+        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mime = 'audio/webm;codecs=opus';
+        else if (MediaRecorder.isTypeSupported('audio/mp4')) mime = 'audio/mp4';
+      }
+      try { recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+      catch (e) { recorder = new MediaRecorder(stream); }
+      recorder.ondataavailable = function (e) { if (e.data && e.data.size) recChunks.push(e.data); };
+      recorder.onstop = function () {
+        try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+        var type = recorder.mimeType || 'audio/webm';
+        var blob = new Blob(recChunks, { type: type });
+        recorder = null; recChunks = [];
+        S.recording = false; clearInterval(recTimer);
+        renderStrips();
+        if (blob.size < 800) { toast('Too short'); return; }
+        sendVoice(blob);
+      };
+      recorder.start();
+      S.recording = true; recStart = Date.now();
+      recTimer = setInterval(function () {
+        var el = $('recTime');
+        if (el) el.textContent = '0:' + ('0' + Math.floor((Date.now() - recStart) / 1000)).slice(-2);
+      }, 400);
+      renderStrips();
+    }).catch(function () { toast('Microphone permission needed'); });
+  }
+  function stopRec() { if (recorder && recorder.state !== 'inactive') recorder.stop(); }
 
   /* ---------- DM chat ---------- */
   function dmBubble(d, cont, isNew) {
@@ -713,6 +842,7 @@
     return '<div class="row ' + (mine ? 'me ' : '') + (cont ? 'cont ' : '') + (isNew ? 'enter ' : '') + '">' +
       '<div class="bub" data-mid="' + d.id + '" data-mk="d">' +
       quoteBlock(d, 'd') +
+      attachmentHTML(d) +
       '<div class="txt">' + esc(d.body) + '</div>' +
       '<div class="tm">' + fmtTime(d.created_at) + ticks + '</div></div></div>';
   }
@@ -908,6 +1038,16 @@
   function renderSheet() {
     var el = $('sheet');
     if (!S.sheet) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+    if (S.sheet.type === 'media') {
+      el.classList.remove('hidden');
+      el.innerHTML = '<div class="sheet-backdrop" data-act="sheet-close"></div><div class="sheet-card tall">' + mediaSheetHTML() + '</div>';
+      return;
+    }
+    if (S.sheet.type === 'dates') {
+      el.classList.remove('hidden');
+      el.innerHTML = '<div class="sheet-backdrop" data-act="sheet-close"></div><div class="sheet-card tall">' + datesSheetHTML() + '</div>';
+      return;
+    }
     var mid = S.sheet.mid, kind = S.sheet.kind;
     var m = kind === 'g' ? S.byId.get(mid) : S.dmById.get(mid);
     if (!m) { S.sheet = null; el.classList.add('hidden'); return; }
@@ -1017,6 +1157,165 @@
     setTimeout(function () { el.classList.remove('flash'); }, 1200);
   }
 
+
+  /* ---------- search ---------- */
+  function dmList() {
+    return S.dms.filter(function (d) {
+      return (d.from_id === S.me.id && d.to_id === S.dmWith) || (d.from_id === S.dmWith && d.to_id === S.me.id);
+    });
+  }
+  function hl(text, tokens) {
+    var out = esc(text);
+    tokens.forEach(function (t) {
+      try {
+        var re = new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+        out = out.replace(re, '<mark>$1</mark>');
+      } catch (e) { }
+    });
+    return out;
+  }
+  function openSearch() {
+    var ov = $('searchOverlay');
+    ov.classList.remove('hidden');
+    $('searchIn').value = '';
+    $('searchResults').innerHTML = '<div class="sect">Type to search — partial words, any case</div>';
+    setTimeout(function () { $('searchIn').focus(); }, 60);
+  }
+  function closeSearch() { $('searchOverlay').classList.add('hidden'); }
+
+  function runSearch(q) {
+    var tokens = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var el = $('searchResults');
+    if (!tokens.length) { el.innerHTML = '<div class="sect">Type to search — partial words, any case</div>'; return; }
+    var pool = S.chatView === 'dm' ? dmList() : S.messages;
+    var res = [];
+    for (var i = pool.length - 1; i >= 0 && res.length < 80; i--) {
+      var m = pool[i];
+      if (m.deleted) continue;
+      var hay = ((m.body || '') + ' ' + (m.file_name || '')).toLowerCase();
+      var ok = true;
+      for (var t = 0; t < tokens.length; t++) if (hay.indexOf(tokens[t]) < 0) { ok = false; break; }
+      if (ok) res.push(m);
+    }
+    if (!res.length) { el.innerHTML = '<div class="sect">No matches</div>'; return; }
+    el.innerHTML = '<div class="sect">' + res.length + (res.length === 80 ? '+' : '') + ' result' + (res.length === 1 ? '' : 's') + '</div>' +
+      res.map(function (m) {
+        var who = S.chatView === 'dm'
+          ? (m.from_id === S.me.id ? 'You' : mem(m.from_id).name)
+          : mem(m.member_id).name;
+        var txt = m.body || m.file_name || (m.image_url ? 'Photo' : '');
+        return '<button class="sres" data-act="search-go" data-id="' + m.id + '">' +
+          '<div class="sres-top"><b>' + esc(who) + '</b><span>' + fmtDay(m.created_at) + ' · ' + fmtTime(m.created_at) + '</span></div>' +
+          '<div class="sres-txt">' + hl(snippet(txt, 150), tokens) + '</div></button>';
+      }).join('');
+  }
+
+  function jumpToMessageId(id) {
+    if (S.chatView === 'dm') {
+      var e0 = document.querySelector('#main .bub[data-mk="d"][data-mid="' + id + '"]');
+      if (e0) { e0.scrollIntoView({ block: 'center' }); e0.classList.add('flash'); setTimeout(function () { e0.classList.remove('flash'); }, 1200); }
+      return;
+    }
+    var idx = -1, total = S.messages.length;
+    for (var i = 0; i < total; i++) if (S.messages[i].id === id) { idx = i; break; }
+    if (idx < 0) return;
+    if (idx < total - S.chatLimit) { S.chatLimit = total - idx + 10; render(); }
+    setTimeout(function () {
+      var el = document.querySelector('#main .bub[data-mk="g"][data-mid="' + id + '"]');
+      if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(function () { el.classList.remove('flash'); }, 1200); }
+    }, 70);
+  }
+
+  /* ---------- media & files sheet ---------- */
+  function openMediaSheet() { S.sheet = { type: 'media' }; renderSheet(); }
+  function openDatesSheet() { S.sheet = { type: 'dates' }; renderSheet(); }
+
+  function mediaSheetHTML() {
+    var pool = S.chatView === 'dm' ? dmList() : S.messages;
+    var imgs = [], files = [];
+    pool.forEach(function (m) {
+      if (m.deleted) return;
+      if (m.image_url) imgs.push(m);
+      else if (m.file_url) {
+        if ((m.file_type || '').indexOf('image/') === 0) imgs.push(m); else files.push(m);
+      }
+    });
+    imgs.reverse(); files.reverse();
+    var html = '<div class="sheet-head"><b>Media</b><span>' + imgs.length + ' photos · ' + files.length + ' files</span><button class="sheet-x" data-act="sheet-close">&#10005;</button></div>';
+    if (imgs.length) {
+      html += '<div class="mgrid">' + imgs.map(function (m) {
+        var src = m.image_url || m.file_url;
+        return '<button class="mcell" data-act="lightbox" data-src="' + esc(src) + '"><img src="' + esc(src) + '" loading="lazy" alt=""></button>';
+      }).join('') + '</div>';
+    }
+    if (files.length) {
+      html += '<div class="sect">Files & voice</div>' + files.map(function (m) {
+        var isVoice = (m.file_type || '').indexOf('audio/') === 0;
+        return '<a class="frow" href="' + esc(m.file_url) + '" target="_blank" rel="noopener" download="' + esc(m.file_name || '') + '">' +
+          '<span class="doc-ic sm">' + (isVoice ? '🎤' : esc(docExt(m.file_name))) + '</span>' +
+          '<span class="doc-meta"><b>' + esc(m.file_name || 'File') + '</b><i>' + esc(mem(m.member_id || m.from_id).name) + ' · ' + fmtDay(m.created_at) + '</i></span></a>';
+      }).join('');
+    }
+    if (!imgs.length && !files.length) html += '<div class="sect">Nothing shared yet</div>';
+    return html;
+  }
+
+  /* ---------- jump to date sheet ---------- */
+  function datesSheetHTML() {
+    var pool = S.chatView === 'dm' ? dmList() : S.messages;
+    var days = [], seen = {};
+    pool.forEach(function (m, i) {
+      var k = dayKey(m.created_at);
+      if (!seen[k]) { seen[k] = { key: k, label: fmtDay(m.created_at), count: 0, idx: i }; days.push(seen[k]); }
+      seen[k].count++;
+    });
+    days.reverse();
+    return '<div class="sheet-head"><b>Jump to date</b><span>' + days.length + ' days of chat</span><button class="sheet-x" data-act="sheet-close">&#10005;</button></div>' +
+      '<div class="dlist">' + days.map(function (d) {
+        return '<button class="drow" data-act="date-go" data-idx="' + d.idx + '"><b>' + esc(d.label) + '</b><span>' + d.count + ' messages</span></button>';
+      }).join('') + '</div>';
+  }
+
+  /* ---------- fast scroll scrubber ---------- */
+  var scrubbing = false;
+  function visibleRowDate() {
+    var main = $('main');
+    var rows = main.querySelectorAll('.row');
+    if (!rows.length) return '';
+    var top = main.scrollTop + 10, lo = 0, hi = rows.length - 1, ans = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (rows[mid].offsetTop <= top) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    var bub = rows[ans].querySelector('.bub');
+    var id = bub && parseInt(bub.getAttribute('data-mid'), 10);
+    var m = S.chatView === 'dm' ? S.dmById.get(id) : S.byId.get(id);
+    return m ? fmtDay(m.created_at) : '';
+  }
+  function scrubTo(clientY) {
+    var tr = $('scrubTrack');
+    if (!tr) return;
+    var r = tr.getBoundingClientRect();
+    var main = $('main');
+    var f = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    main.scrollTop = f * (main.scrollHeight - main.clientHeight);
+    var lbl = $('scrubLabel');
+    lbl.textContent = visibleRowDate();
+    lbl.classList.add('show');
+  }
+  function updateScrubber() {
+    var sc = $('scrubber'); if (!sc) return;
+    var chat = S.tab === 'chats' && (S.chatView === 'group' || S.chatView === 'dm');
+    var total = S.chatView === 'dm' ? S.dms.length : S.messages.length;
+    if (!chat || total < 30) { sc.classList.add('hidden'); return; }
+    sc.classList.remove('hidden');
+    var main = $('main');
+    var max = main.scrollHeight - main.clientHeight;
+    var f = max > 0 ? main.scrollTop / max : 1;
+    var tr = $('scrubTrack'), th = $('scrubThumb');
+    if (tr && th) th.style.top = (f * Math.max(0, tr.clientHeight - th.offsetHeight)) + 'px';
+  }
+
   /* ---------------- events ---------------- */
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]');
@@ -1051,6 +1350,30 @@
     if (act === 'react') { toggleReaction(parseInt(mid, 10), el.getAttribute('data-emoji')); return; }
     if (act === 'bump') { bumpQuestion(parseInt(id, 10)); return; }
     if (act === 'export') { exportCSV(el.getAttribute('data-what')); return; }
+    if (act === 'open-search') { openSearch(); return; }
+    if (act === 'search-close') { closeSearch(); return; }
+    if (act === 'search-go') { closeSearch(); jumpToMessageId(parseInt(id, 10)); return; }
+    if (act === 'open-media') { openMediaSheet(); return; }
+    if (act === 'open-dates') { openDatesSheet(); return; }
+    if (act === 'date-go') {
+      var didx = parseInt(el.getAttribute('data-idx'), 10);
+      S.sheet = null; renderSheet();
+      if (S.chatView === 'dm') { render(); }
+      else {
+        var dtotal = S.messages.length;
+        S.chatLimit = Math.max(S.chatLimit, dtotal - didx + 5);
+        render();
+        (function (idx) {
+          setTimeout(function () {
+            var tgt = S.messages[idx];
+            var e2 = tgt && document.querySelector('#main .bub[data-mk="g"][data-mid="' + tgt.id + '"]');
+            if (e2) { e2.scrollIntoView({ block: 'start' }); e2.classList.add('flash'); setTimeout(function () { e2.classList.remove('flash'); }, 1200); }
+          }, 70);
+        })(didx);
+      }
+      return;
+    }
+    if (act === 'mic') { if (S.recording) stopRec(); else startRec(); return; }
     if (act === 'install') {
       if (deferredPrompt) {
         deferredPrompt.prompt();
@@ -1122,6 +1445,7 @@
   });
 
   document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'searchIn') { runSearch(e.target.value); return; }
     if (e.target && e.target.id === 'msgIn') {
       e.target.style.height = 'auto';
       e.target.style.height = Math.min(110, e.target.scrollHeight) + 'px';
@@ -1138,10 +1462,27 @@
     var chat = S.tab === 'chats' && (S.chatView === 'group' || S.chatView === 'dm');
     var far = main.scrollHeight - main.scrollTop - main.clientHeight > 260;
     if (chat && far) btn.classList.remove('hidden'); else btn.classList.add('hidden');
+    updateScrubber();
   }
   document.addEventListener('scroll', function (e) {
-    if (e.target && e.target.id === 'main') updateScrollBtn();
+    if (e.target && e.target.id === 'main') { updateScrollBtn(); updateScrubber(); }
   }, true);
+
+  document.addEventListener('pointerdown', function (e) {
+    if (!inChat()) return;
+    if (!e.target.closest || !e.target.closest('#scrubber')) return;
+    if (S.chatLimit < S.messages.length) { S.chatLimit = S.messages.length; render(true); }
+    scrubbing = true;
+    scrubTo(e.clientY);
+    e.preventDefault();
+  });
+  document.addEventListener('pointermove', function (e) { if (scrubbing) scrubTo(e.clientY); });
+  document.addEventListener('pointerup', function () {
+    if (!scrubbing) return;
+    scrubbing = false;
+    var l = $('scrubLabel');
+    if (l) setTimeout(function () { l.classList.remove('show'); }, 900);
+  });
 
   function openLightbox(src) {
     var lb = document.createElement('div');

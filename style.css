@@ -251,3 +251,63 @@ img{max-width:100%}
 .install-pill{margin-left:auto;background:rgba(255,255,255,.18);color:#fff;font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;white-space:nowrap;transition:transform .12s var(--ease),background .15s}
 .install-pill:active{transform:scale(.94);background:rgba(255,255,255,.32)}
 .bub[data-mk] { touch-action: pan-y; }
+
+/* ================= v3 — search, media, dates, files, voice ================= */
+.hdr-tools{display:flex;gap:2px;margin-left:auto;flex:none}
+.hdr-tools .icon-btn{width:30px;height:30px;font-size:15px}
+.hdr-txt{flex:1;min-width:0}
+
+/* attachments */
+.voice{display:flex;align-items:center;gap:6px;margin:3px 0 2px}
+.voice audio{height:38px;max-width:210px}
+.voice-ic{font-size:16px}
+.doc{display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.05);border-radius:9px;padding:7px 9px;margin:3px 0 3px;text-decoration:none;color:inherit;max-width:250px}
+.doc-ic{width:34px;height:34px;border-radius:8px;background:var(--green2);color:#fff;font-size:9px;font-weight:800;display:grid;place-items:center;flex:none;letter-spacing:.02em}
+.doc-ic.sm{width:28px;height:28px;font-size:8px}
+.doc-meta{display:flex;flex-direction:column;min-width:0}
+.doc-meta b{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+.doc-meta i{font-size:10.5px;color:var(--muted);font-style:normal}
+
+/* recording strip */
+.recstrip{display:flex;align-items:center;gap:8px;background:#fdecea;padding:7px 12px;font-size:13px;color:#b3261e}
+.recstrip b{font-variant-numeric:tabular-nums}
+.rec-hint{margin-left:auto;font-size:11px;color:#9a6a66}
+.recdot{width:9px;height:9px;border-radius:50%;background:#e53935;animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.mic{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:17px;flex:none;background:#e6e9ec}
+.mic.rec{background:#e53935;color:#fff}
+
+/* search overlay */
+#searchOverlay{position:fixed;inset:0;background:#f4f6f7;z-index:56;display:flex;flex-direction:column;max-width:520px;margin:0 auto}
+#searchOverlay.hidden{display:none}
+.sbar{display:flex;gap:8px;align-items:center;padding:10px 12px;padding-top:max(10px,env(safe-area-inset-top));background:var(--green);}
+.sbar input{flex:1;border:0;border-radius:999px;padding:9px 14px;font:inherit;font-size:15px;outline:none}
+.sbar button{color:#fff;font-size:13px;font-weight:600;padding:6px 4px}
+#searchResults{flex:1;overflow-y:auto;padding:8px}
+.sres{display:block;width:100%;text-align:left;background:#fff;border-radius:12px;padding:9px 12px;margin-bottom:6px}
+.sres-top{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);margin-bottom:3px}
+.sres-top b{color:var(--ink);font-size:12px}
+.sres-txt{font-size:13.5px;line-height:1.35}
+mark{background:#fff59d;border-radius:3px;padding:0 1px}
+
+/* media / dates sheets */
+.sheet-card.tall{max-height:82dvh;overflow-y:auto;padding-bottom:24px}
+.mgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:6px 0 10px}
+.mcell{display:block;padding:0;border-radius:8px;overflow:hidden;aspect-ratio:1/1;background:#e6e9ec}
+.mcell img{width:100%;height:100%;object-fit:cover;display:block}
+.frow{display:flex;gap:8px;align-items:center;padding:8px 6px;border-radius:10px;text-decoration:none;color:inherit}
+.frow:active{background:#f0f2f5}
+.dlist{display:flex;flex-direction:column}
+.drow{display:flex;justify-content:space-between;align-items:center;padding:11px 6px;border-bottom:1px solid var(--line);font-size:14px}
+.drow span{font-size:11px;color:var(--muted)}
+
+/* fast-scroll scrubber */
+#scrubber{position:absolute;right:0;top:60px;bottom:120px;width:22px;z-index:8;touch-action:none;display:flex;justify-content:center}
+#scrubber.hidden{display:none}
+#scrubTrack{position:relative;width:4px;height:100%;border-radius:4px;background:rgba(0,0,0,.10)}
+#scrubThumb{position:absolute;left:-4px;width:12px;height:38px;border-radius:6px;background:var(--green2);opacity:.85;box-shadow:0 1px 4px rgba(0,0,0,.25);top:0}
+#scrubLabel{position:absolute;right:26px;top:0;background:#111b21;color:#fff;font-size:11px;font-weight:600;padding:4px 9px;border-radius:8px;white-space:nowrap;opacity:0;transition:opacity .15s;pointer-events:none}
+#scrubLabel.show{opacity:1}
+
+.sheet-head{position:relative;padding-right:34px}
+.sheet-x{position:absolute;right:0;top:0;width:30px;height:30px;border-radius:50%;background:#eef1f3;color:#455a64;font-size:13px;display:grid;place-items:center}
