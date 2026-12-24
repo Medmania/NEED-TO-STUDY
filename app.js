@@ -1,0 +1,811 @@
+/* NEED TO STUDY! — group Q&A chat */
+(function () {
+  'use strict';
+
+  var CFG = window.APP_CONFIG;
+  var sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY);
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  var S = {
+    me: null,
+    members: [],
+    messages: [],
+    reactions: [],
+    dms: [],
+    tab: 'chats',
+    chatView: 'list',   // list | group | dm
+    dmWith: null,
+    qFilter: 'all',
+    qOpen: null,
+    personOpen: null,
+    chatLimit: 60,
+    qLimit: 80,
+    pickFor: null,
+    pendingImage: null,
+    loading: true,
+    seenAt: null
+  };
+
+  /* ---------------- helpers ---------------- */
+  function mem(id) {
+    for (var i = 0; i < S.members.length; i++) if (S.members[i].id === id) return S.members[i];
+    return { id: id, name: 'Unknown', color: '#888' };
+  }
+  function shortName(name) {
+    var p = String(name || '').trim().split(/\s+/);
+    if (/^Dr\.?$/i.test(p[0]) && p[1]) return p[0] + ' ' + p[1];
+    return p[0] || '';
+  }
+  function initials(name) {
+    var p = String(name || '?').trim().split(/\s+/);
+    return ((p[0] || '?')[0] + (p[1] ? p[1][0] : '')).toUpperCase();
+  }
+  function fmtTime(iso) {
+    var d = new Date(iso);
+    return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase().replace(' ', '');
+  }
+  function dayKey(iso) { return new Date(iso).toDateString(); }
+  function fmtDay(iso) {
+    var d = new Date(iso), t = new Date();
+    var y = new Date(t.getTime() - 86400000);
+    if (d.toDateString() === t.toDateString()) return 'Today';
+    if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  function ago(iso) {
+    var ms = Date.now() - new Date(iso).getTime();
+    if (ms < 60000) return 'just now';
+    var m = Math.floor(ms / 60000); if (m < 60) return m + 'm ago';
+    var h = Math.floor(m / 60); if (h < 24) return h + 'h ago';
+    var d = Math.floor(h / 24); if (d < 30) return d + 'd ago';
+    return fmtDay(iso);
+  }
+  function label(s) {
+    return { unattempted: 'Unattempted', unanswered: 'Unanswered', discussion: 'In discussion', answered: 'Answered', forgotten: 'Forgotten' }[s] || s;
+  }
+  function toast(msg) {
+    var t = $('toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(t._h); t._h = setTimeout(function () { t.classList.remove('show'); }, 1800);
+  }
+
+  /* ---------------- data ---------------- */
+  function reindex() {
+    var ans = new Map(), rx = new Map(), i, m, r;
+    for (i = 0; i < S.messages.length; i++) {
+      m = S.messages[i];
+      if (m.parent_id) {
+        if (!ans.has(m.parent_id)) ans.set(m.parent_id, []);
+        ans.get(m.parent_id).push(m);
+      }
+    }
+    for (i = 0; i < S.reactions.length; i++) {
+      r = S.reactions[i];
+      var e = rx.get(r.message_id);
+      if (!e) { e = new Map(); rx.set(r.message_id, e); }
+      var cur = e.get(r.emoji) || { emoji: r.emoji, n: 0, mine: false };
+      cur.n++;
+      if (S.me && r.member_id === S.me.id) cur.mine = true;
+      e.set(r.emoji, cur);
+    }
+    var rxOut = new Map();
+    rx.forEach(function (v, k) { rxOut.set(k, Array.from(v.values())); });
+    S.answersByQ = ans;
+    S.rxByMsg = rxOut;
+
+    var st = new Map(), now = Date.now();
+    for (i = 0; i < S.messages.length; i++) {
+      m = S.messages[i];
+      if (m.kind !== 'question') continue;
+      var a = ans.get(m.id) || [];
+      var s;
+      if (a.some(function (x) { return x.accepted; })) s = 'answered';
+      else if (a.length) s = 'discussion';
+      else if ((rxOut.get(m.id) || []).length) s = 'unanswered';
+      else if (now - new Date(m.bumped_at || m.created_at).getTime() > 7 * 86400000) s = 'forgotten';
+      else s = 'unattempted';
+      st.set(m.id, s);
+    }
+    S.status = st;
+  }
+
+  function answersOf(id) { return S.answersByQ.get(id) || []; }
+  function rxOf(id) { return S.rxByMsg.get(id) || []; }
+  function statusOf(id) { return S.status.get(id) || 'unattempted'; }
+
+  function fetchAll(table, orderCol) {
+    var rows = [], from = 0, step = 1000;
+    function page() {
+      return sb.from(table).select('*').order(orderCol, { ascending: true }).range(from, from + step - 1)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          rows = rows.concat(res.data);
+          if (res.data.length === step) { from += step; return page(); }
+          return rows;
+        });
+    }
+    return page();
+  }
+
+  function loadAll() {
+    return Promise.all([
+      fetchAll('members', 'id'),
+      fetchAll('messages', 'created_at'),
+      fetchAll('reactions', 'id'),
+      fetchAll('dm_messages', 'created_at')
+    ]).then(function (r) {
+      S.members = r[0]; S.messages = r[1]; S.reactions = r[2]; S.dms = r[3];
+      var saved = localStorage.getItem('nts_me');
+      if (saved) {
+        var id = parseInt(saved, 10);
+        S.me = S.members.filter(function (x) { return x.id === id; })[0] || null;
+      }
+      S.loading = false;
+      reindex();
+      render();
+      if (!S.me) renderJoin();
+    });
+  }
+
+  /* ---------------- realtime ---------------- */
+  function subscribe() {
+    sb.channel('nts-rt')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, function (p) {
+        if (p.eventType === 'INSERT') {
+          if (!S.messages.some(function (x) { return x.id === p.new.id; })) S.messages.push(p.new);
+        } else if (p.eventType === 'UPDATE') {
+          var i = S.messages.findIndex(function (x) { return x.id === p.new.id; });
+          if (i >= 0) S.messages[i] = p.new;
+        } else if (p.eventType === 'DELETE') {
+          S.messages = S.messages.filter(function (x) { return x.id !== p.old.id; });
+        }
+        S.messages.sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at) || a.id - b.id; });
+        reindex(); render(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reactions' }, function (p) {
+        if (p.eventType === 'INSERT') {
+          if (!S.reactions.some(function (x) { return x.id === p.new.id; })) S.reactions.push(p.new);
+        } else if (p.eventType === 'DELETE') {
+          S.reactions = S.reactions.filter(function (x) { return x.id !== p.old.id; });
+        }
+        reindex(); render(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dm_messages' }, function (p) {
+        if (p.eventType === 'INSERT') {
+          if (!S.dms.some(function (x) { return x.id === p.new.id; })) S.dms.push(p.new);
+        } else if (p.eventType === 'UPDATE') {
+          var i = S.dms.findIndex(function (x) { return x.id === p.new.id; });
+          if (i >= 0) S.dms[i] = p.new;
+        }
+        S.dms.sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at); });
+        render(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, function (p) {
+        if (p.eventType === 'INSERT') S.members.push(p.new);
+        else if (p.eventType === 'UPDATE') {
+          var i = S.members.findIndex(function (x) { return x.id === p.new.id; });
+          if (i >= 0) S.members[i] = p.new;
+          if (S.me && p.new.id === S.me.id) S.me = p.new;
+        }
+        render(true);
+      })
+      .subscribe();
+  }
+
+  /* ---------------- actions ---------------- */
+  function markSeen() {
+    if (!S.me) return;
+    var now = new Date().toISOString();
+    S.me.last_seen_at = now;
+    sb.from('members').update({ last_seen_at: now }).eq('id', S.me.id).then(function () { });
+  }
+
+  function unseenCount() {
+    if (!S.me || !S.me.last_seen_at) return 0;
+    var t = new Date(S.me.last_seen_at).getTime();
+    var n = 0;
+    for (var i = 0; i < S.messages.length; i++) {
+      var m = S.messages[i];
+      if (m.member_id !== S.me.id && new Date(m.created_at).getTime() > t) n++;
+    }
+    return n;
+  }
+  function dmUnread() {
+    if (!S.me) return 0;
+    return S.dms.filter(function (d) { return d.to_id === S.me.id && !d.read_at; }).length;
+  }
+
+  function lastQuestion() {
+    var cutoff = Date.now() - 6 * 3600000;
+    for (var i = S.messages.length - 1; i >= 0; i--) {
+      var m = S.messages[i];
+      if (m.kind === 'question' && new Date(m.created_at).getTime() > cutoff) return m.id;
+    }
+    return null;
+  }
+
+  function uploadImage(file) {
+    var ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+    var path = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+    return sb.storage.from('media').upload(path, file, { contentType: file.type || 'image/jpeg' })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        return sb.storage.from('media').getPublicUrl(path).data.publicUrl;
+      });
+  }
+
+  function sendGroup(text, forceAnswerTo) {
+    if (!S.me) return;
+    var body = (text || '').trim();
+    var file = S.pendingImage;
+    if (!body && !file) return;
+    var btn = $('sendBtn'); if (btn) btn.disabled = true;
+    var imgP = file ? uploadImage(file) : Promise.resolve(null);
+    imgP.then(function (url) {
+      var kind = forceAnswerTo ? 'chat' : (/\?/.test(body) ? 'question' : 'chat');
+      var parent = forceAnswerTo || (kind === 'chat' ? lastQuestion() : null);
+      return sb.from('messages').insert({
+        member_id: S.me.id, body: body, image_url: url, kind: kind, parent_id: parent,
+        created_at: new Date().toISOString()
+      }).select().single();
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      if (!S.messages.some(function (x) { return x.id === res.data.id; })) S.messages.push(res.data);
+      S.messages.sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at) || a.id - b.id; });
+      S.pendingImage = null; S.pickFor = null;
+      reindex(); render(true);
+      var ta = $('msgIn'); if (ta) { ta.value = ''; ta.style.height = 'auto'; }
+    }).catch(function (e) {
+      toast('Could not send: ' + (e.message || e));
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  function sendDm(text) {
+    if (!S.me || !S.dmWith) return;
+    var body = (text || '').trim(); if (!body) return;
+    sb.from('dm_messages').insert({
+      from_id: S.me.id, to_id: S.dmWith, body: body, created_at: new Date().toISOString()
+    }).then(function (res) {
+      if (res.error) { toast('Could not send: ' + res.error.message); return; }
+      var ta = $('msgIn'); if (ta) { ta.value = ''; ta.style.height = 'auto'; }
+    });
+  }
+
+  function toggleReaction(mid, emoji) {
+    if (!S.me) return;
+    var mine = S.reactions.filter(function (r) {
+      return r.message_id === mid && r.member_id === S.me.id && r.emoji === emoji;
+    })[0];
+    if (mine) {
+      S.reactions = S.reactions.filter(function (r) { return r.id !== mine.id; });
+      reindex(); render(true);
+      sb.from('reactions').delete().eq('id', mine.id).then(function () { });
+    } else {
+      sb.from('reactions').insert({ message_id: mid, member_id: S.me.id, emoji: emoji }).then(function (res) {
+        if (res.error) toast('Reaction failed: ' + res.error.message);
+      });
+    }
+    S.pickFor = null; render(true);
+  }
+
+  function bumpQuestion(id) {
+    sb.from('messages').update({ bumped_at: new Date().toISOString() }).eq('id', id).then(function (res) {
+      if (res.error) toast('Bump failed'); else toast('Bumped to the top');
+    });
+  }
+
+  function exportCSV(what) {
+    var rows = [], i, m;
+    if (what === 'questions') {
+      rows.push(['id', 'asked_by', 'question', 'status', 'answers', 'asked_at']);
+      for (i = 0; i < S.messages.length; i++) {
+        m = S.messages[i];
+        if (m.kind !== 'question') continue;
+        rows.push([m.id, mem(m.member_id).name, m.body.replace(/\s+/g, ' '), statusOf(m.id), answersOf(m.id).length, m.created_at]);
+      }
+    } else if (what === 'answers') {
+      rows.push(['id', 'question_id', 'answered_by', 'answer', 'accepted', 'answered_at']);
+      for (i = 0; i < S.messages.length; i++) {
+        m = S.messages[i];
+        if (!m.parent_id) continue;
+        rows.push([m.id, m.parent_id, mem(m.member_id).name, m.body.replace(/\s+/g, ' '), m.accepted ? 'yes' : 'no', m.created_at]);
+      }
+    } else {
+      rows.push(['member', 'questions_asked', 'answers_given', 'reactions_received', 'messages']);
+      var stats = peopleStats();
+      stats.forEach(function (s) {
+        rows.push([s.member.name, s.asked, s.answered, s.rx, s.msgs]);
+      });
+    }
+    var csv = rows.map(function (r) {
+      return r.map(function (c) {
+        c = String(c == null ? '' : c);
+        return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c;
+      }).join(',');
+    }).join('\n');
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'need-to-study-' + what + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  function peopleStats() {
+    var by = {};
+    S.members.forEach(function (m) { by[m.id] = { member: m, asked: 0, answered: 0, rx: 0, msgs: 0, last: null }; });
+    S.messages.forEach(function (m) {
+      var s = by[m.member_id]; if (!s) return;
+      s.msgs++;
+      if (m.kind === 'question') s.asked++;
+      if (m.parent_id) s.answered++;
+      if (!s.last || new Date(m.created_at) > new Date(s.last)) s.last = m.created_at;
+    });
+    S.reactions.forEach(function (r) {
+      var msg = S.messages.filter(function (x) { return x.id === r.message_id; })[0];
+      if (msg && by[msg.member_id]) by[msg.member_id].rx++;
+    });
+    return Object.keys(by).map(function (k) { return by[k]; });
+  }
+
+  /* ---------------- render ---------------- */
+  var TABS = [
+    { id: 'chats', name: 'Chats', icon: '<svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>' },
+    { id: 'questions', name: 'Questions', icon: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm.1 15.5a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4zm1.9-5.6c-.9.6-1.2 1-1.2 1.8v.4h-1.9v-.5c0-1.3.5-2 1.6-2.7.7-.5 1-.8 1-1.4 0-.8-.6-1.3-1.5-1.3-1 0-1.7.6-1.7 1.6H8.4c0-2 1.5-3.3 3.7-3.3 2.1 0 3.5 1.2 3.5 3 0 1.3-.6 2-1.6 2.7z"/></svg>' },
+    { id: 'people', name: 'People', icon: '<svg viewBox="0 0 24 24"><path d="M16 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h7v-2.5c0-.9.4-1.8 1.1-2.5-.5-.1-1-.1-1.1-.1zm8 0c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"/></svg>' },
+    { id: 'me', name: 'Me', icon: '<svg viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.3 0-10 1.7-10 5v3h20v-3c0-3.3-6.7-5-10-5z"/></svg>' }
+  ];
+
+  function render(keepScroll) {
+    if (S.loading) { $('main').innerHTML = '<div class="sect" style="text-align:center;padding:40px">Loading…</div>'; return; }
+    if (!S.me) { renderHeader(); renderTabs(); return; }
+    var main = $('main');
+    var prevTop = main.scrollTop;
+    var atBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+    renderHeader();
+    if (!keepScroll) main.scrollTop = 0;
+    renderMain();
+    renderTabs();
+    if (keepScroll) {
+      if (atBottom) main.scrollTop = main.scrollHeight; else main.scrollTop = prevTop;
+    }
+  }
+
+  function renderHeader() {
+    var t = CFG.GROUP_NAME, sub = '', back = false;
+    if (S.tab === 'chats') {
+      if (S.chatView === 'group') { t = CFG.GROUP_NAME; sub = S.members.length + ' members'; back = true; }
+      else if (S.chatView === 'dm' && S.dmWith) { t = mem(S.dmWith).name; sub = 'Direct message'; back = true; }
+      else { sub = S.members.length + ' members · ' + S.messages.length.toLocaleString('en-IN') + ' messages'; }
+    } else if (S.tab === 'questions') {
+      if (S.qOpen) { t = 'Question'; sub = 'asked ' + ago(S.qOpen.created_at); back = true; }
+      else { t = 'Questions'; sub = S.status ? S.status.size + ' asked in total' : ''; }
+    } else if (S.tab === 'people') {
+      if (S.personOpen) { t = mem(S.personOpen).name; sub = 'Member'; back = true; }
+      else { t = 'People'; sub = S.members.length + ' members'; }
+    } else { t = 'Me'; sub = CFG.VERSION; }
+
+    $('hdr').innerHTML = '<div class="hdr-in">' +
+      (back ? '<button class="icon-btn" data-act="back">&#8249;</button>' : '') +
+      '<div><div class="hdr-t">' + esc(t) + '</div><div class="hdr-s">' + esc(sub) + '</div></div></div>';
+  }
+
+  function renderTabs() {
+    var un = unseenCount(), du = dmUnread();
+    var badge = { chats: un + du, questions: 0, people: 0, me: 0 };
+    var html = TABS.map(function (tab) {
+      var b = badge[tab.id];
+      return '<button class="tab ' + (S.tab === tab.id ? 'on' : '') + '" data-act="tab" data-tab="' + tab.id + '">' +
+        tab.icon + '<span>' + tab.name + '</span>' +
+        (b ? '<span class="dot">' + (b > 99 ? '99+' : b) + '</span>' : '') + '</button>';
+    }).join('');
+    $('tabs').innerHTML = html;
+  }
+
+  function renderMain() {
+    var main = $('main');
+    if (S.tab === 'chats') {
+      if (S.chatView === 'group') { renderGroupChat(); return; }
+      if (S.chatView === 'dm' && S.dmWith) { renderDmChat(); return; }
+      main.className = 'list'; main.innerHTML = chatsListHTML(); return;
+    }
+    if (S.tab === 'questions') {
+      if (S.qOpen) { renderQuestionDetail(); return; }
+      main.className = 'list'; main.innerHTML = questionsHTML(); return;
+    }
+    if (S.tab === 'people') {
+      if (S.personOpen) { renderPerson(); return; }
+      main.className = 'list'; main.innerHTML = peopleHTML(); return;
+    }
+    main.className = 'list'; main.innerHTML = meHTML();
+  }
+
+  /* ---------- chats list ---------- */
+  function chatsListHTML() {
+    var last = S.messages[S.messages.length - 1];
+    var un = unseenCount();
+    var html = '<button class="rowitem" data-act="open-group">' +
+      '<div class="av" style="background:' + CFG_GROUP_COLOR + '">N</div>' +
+      '<div class="ritem-main"><div class="ritem-t"><span>' + esc(CFG.GROUP_NAME) + '</span><span class="ritem-r">' + (last ? fmtTime(last.created_at) : '') + '</span></div>' +
+      '<div class="ritem-s">' + (last ? esc((last.member_id === (S.me && S.me.id) ? 'You: ' : shortName(mem(last.member_id).name) + ': ') + (last.body || (last.image_url ? 'photo' : ''))) : '') + '</div></div>' +
+      (un ? '<span class="badge">' + (un > 99 ? '99+' : un) + '</span>' : '') + '</button>';
+
+    html += '<div class="sect">Direct messages</div>';
+    var mine = S.members.filter(function (m) { return m.id !== S.me.id; });
+    var rows = mine.map(function (m) {
+      var lastDm = null, unread = 0;
+      for (var i = S.dms.length - 1; i >= 0; i--) {
+        var d = S.dms[i];
+        if ((d.from_id === m.id && d.to_id === S.me.id) || (d.from_id === S.me.id && d.to_id === m.id)) {
+          if (!lastDm) lastDm = d;
+          if (d.to_id === S.me.id && !d.read_at) unread++;
+        }
+      }
+      return { m: m, lastDm: lastDm, unread: unread };
+    }).sort(function (a, b) {
+      var ta = a.lastDm ? new Date(a.lastDm.created_at).getTime() : 0;
+      var tb = b.lastDm ? new Date(b.lastDm.created_at).getTime() : 0;
+      return tb - ta;
+    });
+    html += rows.map(function (r) {
+      return '<button class="rowitem" data-act="open-dm" data-id="' + r.m.id + '">' +
+        '<div class="av" style="background:' + esc(r.m.color) + '">' + esc(initials(r.m.name)) + '</div>' +
+        '<div class="ritem-main"><div class="ritem-t"><span>' + esc(r.m.name) + '</span><span class="ritem-r">' + (r.lastDm ? fmtTime(r.lastDm.created_at) : '') + '</span></div>' +
+        '<div class="ritem-s">' + (r.lastDm ? esc((r.lastDm.from_id === S.me.id ? 'You: ' : '') + r.lastDm.body) : 'Tap to message') + '</div></div>' +
+        (r.unread ? '<span class="badge">' + r.unread + '</span>' : '') + '</button>';
+    }).join('');
+    return html;
+  }
+  var CFG_GROUP_COLOR = '#075e54';
+
+  /* ---------- group chat ---------- */
+  function bubbleHTML(m) {
+    var u = mem(m.member_id);
+    var mine = m.member_id === S.me.id;
+    var rx = rxOf(m.id);
+    var st = m.kind === 'question' ? statusOf(m.id) : null;
+    var ans = m.kind === 'question' ? answersOf(m.id).length : 0;
+    var q = m.parent_id ? S.messages.filter(function (x) { return x.id === m.parent_id; })[0] : null;
+
+    return '<div class="row ' + (mine ? 'me' : '') + '">' +
+      '<div class="bub ' + (m.kind === 'question' ? 'q' : '') + '" data-act="bubble" data-mid="' + m.id + '">' +
+      (mine ? '' : '<div class="who" style="color:' + esc(u.color) + '">' + esc(u.name) + '</div>') +
+      (q ? '<div class="quote">' + esc((q.body || 'photo').slice(0, 70)) + '</div>' : '') +
+      (m.image_url ? '<img class="bub-img" src="' + esc(m.image_url) + '" loading="lazy" data-act="lightbox" data-src="' + esc(m.image_url) + '" alt="">' : '') +
+      (m.body ? '<div class="txt">' + esc(m.body) + '</div>' : '') +
+      (st ? '<div class="qmeta"><span class="pill ' + st + '">' + label(st) + '</span>' +
+        (ans ? '<span class="ansn">' + ans + ' answer' + (ans > 1 ? 's' : '') + '</span>' : '') + '</div>' : '') +
+      '<div class="tm">' + fmtTime(m.created_at) + '</div>' +
+      (rx.length ? '<div class="rx">' + rx.map(function (r) {
+        return '<button class="rxchip ' + (r.mine ? 'mine' : '') + '" data-act="react" data-mid="' + m.id + '" data-emoji="' + esc(r.emoji) + '">' + esc(r.emoji) + ' ' + r.n + '</button>';
+      }).join('') + '</div>' : '') +
+      '</div></div>';
+  }
+
+  function renderGroupChat() {
+    var main = $('main');
+    main.className = 'chat';
+    var start = Math.max(0, S.messages.length - S.chatLimit);
+    var html = '';
+    if (start > 0) html += '<button class="loadmore" data-act="load-older">Load older messages (' + start + ' more)</button>';
+    var lastDay = '';
+    for (var i = start; i < S.messages.length; i++) {
+      var m = S.messages[i];
+      var dk = dayKey(m.created_at);
+      if (dk !== lastDay) { html += '<div class="daysep"><span>' + fmtDay(m.created_at) + '</span></div>'; lastDay = dk; }
+      html += bubbleHTML(m);
+    }
+    html += '<div id="composerSlot"></div>';
+    main.innerHTML = html;
+    main.appendChild(composerEl('group'));
+    main.scrollTop = main.scrollHeight;
+  }
+
+  function composerEl(mode) {
+    var wrap = document.createElement('div');
+    var attach = '';
+    if (S.pendingImage) {
+      attach = '<div class="attstrip"><img src="' + URL.createObjectURL(S.pendingImage) + '" alt=""><span>' + esc(S.pendingImage.name) + '</span><button class="x" data-act="clear-img">remove</button></div>';
+    }
+    var picker = '';
+    if (S.pickFor) {
+      picker = '<div class="picker">' + ['👍', '❤️', '😂', '✅', '🤔', '🔥'].map(function (e) {
+        return '<button data-act="react" data-mid="' + S.pickFor + '" data-emoji="' + e + '">' + e + '</button>';
+      }).join('') + '</div>';
+    }
+    wrap.className = 'composer-wrap';
+    wrap.innerHTML = picker + attach +
+      '<div class="composer">' +
+      (mode === 'group' ? '<label class="attach">&#128247;<input type="file" accept="image/*" id="fileIn" hidden></label>' : '') +
+      '<textarea id="msgIn" rows="1" placeholder="' + (mode === 'group' ? 'Message ' + CFG.GROUP_NAME : 'Message') + '"></textarea>' +
+      '<button class="send" id="sendBtn" data-act="send" data-mode="' + mode + '">&#10148;</button>' +
+      '</div>';
+    return wrap;
+  }
+
+  /* ---------- DM chat ---------- */
+  function renderDmChat() {
+    var main = $('main');
+    main.className = 'chat';
+    var list = S.dms.filter(function (d) {
+      return (d.from_id === S.me.id && d.to_id === S.dmWith) || (d.from_id === S.dmWith && d.to_id === S.me.id);
+    });
+    var html = '';
+    if (!list.length) html = '<div class="daysep"><span>No messages yet — say hi</span></div>';
+    var lastDay = '';
+    list.forEach(function (d) {
+      var dk = dayKey(d.created_at);
+      if (dk !== lastDay) { html += '<div class="daysep"><span>' + fmtDay(d.created_at) + '</span></div>'; lastDay = dk; }
+      html += '<div class="row ' + (d.from_id === S.me.id ? 'me' : '') + '"><div class="bub">' +
+        '<div class="txt">' + esc(d.body) + '</div><div class="tm">' + fmtTime(d.created_at) + '</div></div></div>';
+    });
+    main.innerHTML = html;
+    main.appendChild(composerEl('dm'));
+    main.scrollTop = main.scrollHeight;
+    // mark read
+    var ids = list.filter(function (d) { return d.to_id === S.me.id && !d.read_at; }).map(function (d) { return d.id; });
+    if (ids.length) {
+      var now = new Date().toISOString();
+      S.dms.forEach(function (d) { if (ids.indexOf(d.id) >= 0) d.read_at = now; });
+      sb.from('dm_messages').update({ read_at: now }).in('id', ids).then(function () { });
+    }
+  }
+
+  /* ---------- questions ---------- */
+  function questionsHTML() {
+    var qs = S.messages.filter(function (m) { return m.kind === 'question'; });
+    qs.sort(function (a, b) {
+      return new Date(b.bumped_at || b.created_at) - new Date(a.bumped_at || a.created_at);
+    });
+    var counts = { all: qs.length, unattempted: 0, unanswered: 0, discussion: 0, answered: 0, forgotten: 0 };
+    qs.forEach(function (q) { counts[statusOf(q.id)]++; });
+    var filt = S.qFilter;
+    var list = qs.filter(function (q) { return filt === 'all' || statusOf(q.id) === filt; });
+    var chips = [['all', 'All'], ['unattempted', 'Unattempted'], ['unanswered', 'Unanswered'], ['discussion', 'In discussion'], ['answered', 'Answered'], ['forgotten', 'Forgotten']]
+      .map(function (c) {
+        return '<button class="chip ' + (filt === c[0] ? 'on' : '') + '" data-act="filter" data-f="' + c[0] + '">' + c[1] + ' · ' + counts[c[0]] + '</button>';
+      }).join('');
+
+    var html = '<div class="chips">' + chips + '</div>';
+    if (!list.length) html += '<div class="sect" style="text-align:center;padding:30px">No questions here</div>';
+    list.slice(0, S.qLimit).forEach(function (q) {
+      var st = statusOf(q.id), a = answersOf(q.id).length;
+      html += '<button class="qcard" data-act="open-q" data-id="' + q.id + '">' +
+        '<div class="qtop"><span class="pill ' + st + '">' + label(st) + '</span><span class="ritem-r">' + ago(q.bumped_at || q.created_at) + '</span></div>' +
+        '<div class="qbody">' + esc(q.body || 'photo') + '</div>' +
+        '<div class="qfoot"><span>' + esc(mem(q.member_id).name) + '</span><span>' + (a ? a + ' answer' + (a > 1 ? 's' : '') : 'no answers') + '</span></div>' +
+        '</button>';
+    });
+    if (list.length > S.qLimit) html += '<button class="loadmore" data-act="q-more">Show more (' + (list.length - S.qLimit) + ' more)</button>';
+    return html;
+  }
+
+  function renderQuestionDetail() {
+    var main = $('main');
+    main.className = 'list';
+    var q = S.qOpen, st = statusOf(q.id), ans = answersOf(q.id);
+    var html = '<div class="qdetail">' +
+      '<div class="qtop"><span class="pill ' + st + '">' + label(st) + '</span></div>' +
+      (q.image_url ? '<img src="' + esc(q.image_url) + '" style="border-radius:10px;max-height:300px;margin-bottom:8px" data-act="lightbox" data-src="' + esc(q.image_url) + '" alt="">' : '') +
+      '<div class="qbody">' + esc(q.body || '') + '</div>' +
+      '<div class="qfoot">' + esc(mem(q.member_id).name) + ' · ' + fmtDay(q.created_at) + ' · ' + fmtTime(q.created_at) + '</div>' +
+      '<div class="qmeta" style="margin-top:8px">' +
+      rxOf(q.id).map(function (r) {
+        return '<button class="rxchip ' + (r.mine ? 'mine' : '') + '" data-act="react" data-mid="' + q.id + '" data-emoji="' + esc(r.emoji) + '">' + esc(r.emoji) + ' ' + r.n + '</button>';
+      }).join('') +
+      '<button class="rxchip" data-act="pick" data-mid="' + q.id + '">+ react</button>' +
+      '<button class="rxchip" data-act="bump" data-id="' + q.id + '">Bump</button>' +
+      '</div></div>';
+
+    html += '<div class="sect">' + (ans.length ? ans.length + ' answer' + (ans.length > 1 ? 's' : '') : 'No answers yet') + '</div>';
+    ans.forEach(function (a) {
+      html += '<div class="ans ' + (a.accepted ? 'accepted' : '') + '">' +
+        '<div class="who" style="color:' + esc(mem(a.member_id).color) + '">' + esc(mem(a.member_id).name) + '</div>' +
+        (a.image_url ? '<img src="' + esc(a.image_url) + '" style="border-radius:8px;max-height:220px;margin:4px 0" data-act="lightbox" data-src="' + esc(a.image_url) + '" alt="">' : '') +
+        '<div class="txt">' + esc(a.body) + '</div>' +
+        '<div class="foot"><span>' + fmtTime(a.created_at) + (a.accepted ? ' · ✅ accepted' : '') + '</span>' +
+        '<span>' + rxOf(a.id).map(function (r) {
+          return '<button class="rxchip ' + (r.mine ? 'mine' : '') + '" data-act="react" data-mid="' + a.id + '" data-emoji="' + esc(r.emoji) + '">' + esc(r.emoji) + ' ' + r.n + '</button>';
+        }).join(' ') + ' <button class="rxchip" data-act="pick" data-mid="' + a.id + '">+ react</button></span></div>' +
+        '</div>';
+    });
+    main.innerHTML = html;
+    if (S.pickFor) {
+      var p = document.createElement('div');
+      p.className = 'picker';
+      p.innerHTML = ['👍', '❤️', '😂', '✅', '🤔', '🔥'].map(function (e) {
+        return '<button data-act="react" data-mid="' + S.pickFor + '" data-emoji="' + e + '">' + e + '</button>';
+      }).join('');
+      main.appendChild(p);
+    }
+    main.appendChild(composerEl('answer'));
+  }
+
+  /* ---------- people ---------- */
+  function peopleHTML() {
+    var stats = peopleStats().sort(function (a, b) { return b.asked - a.asked; });
+    return stats.map(function (s) {
+      return '<button class="pcard" data-act="open-person" data-id="' + s.member.id + '">' +
+        '<div class="av" style="background:' + esc(s.member.color) + '">' + esc(initials(s.member.name)) + '</div>' +
+        '<div class="ritem-main"><div class="ritem-t"><span>' + esc(s.member.name) + '</span><span class="ritem-r">' + (s.last ? ago(s.last) : '') + '</span></div>' +
+        '<div class="stats">Asked <b>' + s.asked + '</b> · Answered <b>' + s.answered + '</b> · Reactions <b>' + s.rx + '</b></div></div></button>';
+    }).join('');
+  }
+
+  function renderPerson() {
+    var main = $('main');
+    main.className = 'list';
+    var u = mem(S.personOpen);
+    var asked = S.messages.filter(function (m) { return m.kind === 'question' && m.member_id === u.id; });
+    var answered = S.messages.filter(function (m) { return m.parent_id && m.member_id === u.id; });
+    var rx = 0;
+    S.reactions.forEach(function (r) {
+      var msg = S.messages.filter(function (x) { return x.id === r.message_id; })[0];
+      if (msg && msg.member_id === u.id) rx++;
+    });
+    var html = '<div class="me-head"><div class="av" style="background:' + esc(u.color) + '">' + esc(initials(u.name)) + '</div>' +
+      '<div><div style="font-weight:700;font-size:17px">' + esc(u.name) + '</div>' +
+      '<div class="stats" style="font-size:12px;color:var(--muted)">' + (u.last_seen_at ? 'last seen ' + ago(u.last_seen_at) : '') + '</div></div></div>' +
+      '<div class="statgrid"><div class="stat"><b>' + asked.length + '</b><span>asked</span></div>' +
+      '<div class="stat"><b>' + answered.length + '</b><span>answered</span></div>' +
+      '<div class="stat"><b>' + rx + '</b><span>reactions</span></div></div>' +
+      '<button class="btn primary" data-act="dm-with" data-id="' + u.id + '">Message ' + esc(shortName(u.name)) + '</button>';
+
+    html += '<div class="sect">Questions asked</div>';
+    if (!asked.length) html += '<div class="sect">none</div>';
+    asked.slice().reverse().slice(0, 60).forEach(function (q) {
+      var st = statusOf(q.id);
+      html += '<button class="qcard" data-act="open-q" data-id="' + q.id + '"><div class="qtop"><span class="pill ' + st + '">' + label(st) + '</span><span class="ritem-r">' + ago(q.created_at) + '</span></div>' +
+        '<div class="qbody">' + esc(q.body || 'photo') + '</div></button>';
+    });
+
+    html += '<div class="sect">Answers given</div>';
+    if (!answered.length) html += '<div class="sect">none</div>';
+    answered.slice().reverse().slice(0, 60).forEach(function (a) {
+      html += '<button class="ans" data-act="open-q" data-id="' + a.parent_id + '" style="display:block;width:100%;text-align:left">' +
+        '<div class="txt">' + esc(a.body) + '</div><div class="foot" style="font-size:10px;color:var(--muted);margin-top:3px">' + ago(a.created_at) + '</div></button>';
+    });
+    main.innerHTML = html;
+  }
+
+  /* ---------- me ---------- */
+  function meHTML() {
+    var u = S.me;
+    var asked = S.messages.filter(function (m) { return m.kind === 'question' && m.member_id === u.id; }).length;
+    var answered = S.messages.filter(function (m) { return m.parent_id && m.member_id === u.id; }).length;
+    var rx = 0;
+    S.reactions.forEach(function (r) {
+      var msg = S.messages.filter(function (x) { return x.id === r.message_id; })[0];
+      if (msg && msg.member_id === u.id) rx++;
+    });
+    return '<div class="me-head"><div class="av" style="background:' + esc(u.color) + '">' + esc(initials(u.name)) + '</div>' +
+      '<div><div style="font-weight:700;font-size:17px">' + esc(u.name) + '</div><div style="font-size:12px;color:var(--muted)">' + S.members.length + ' members in the group</div></div></div>' +
+      '<div class="statgrid"><div class="stat"><b>' + asked + '</b><span>asked</span></div>' +
+      '<div class="stat"><b>' + answered + '</b><span>answered</span></div>' +
+      '<div class="stat"><b>' + rx + '</b><span>reactions</span></div></div>' +
+      '<div class="sect">Data</div>' +
+      '<button class="btn" data-act="export" data-what="questions">⬇ Export questions (CSV)</button>' +
+      '<button class="btn" data-act="export" data-what="answers">⬇ Export answers (CSV)</button>' +
+      '<button class="btn" data-act="export" data-what="people">⬇ Export people stats (CSV)</button>' +
+      '<div class="sect">Settings</div>' +
+      '<button class="btn" data-act="switch">Switch user</button>' +
+      '<div class="stamp">NEED TO STUDY! · ' + esc(CFG.VERSION) + '</div>';
+  }
+
+  /* ---------- join overlay ---------- */
+  function renderJoin() {
+    var ov = $('overlay');
+    ov.classList.remove('hidden');
+    ov.innerHTML = '<div class="sheet"><h2>Who are you?</h2>' +
+      '<p>Pick your name from the group, or add yourself.</p>' +
+      '<div class="pick">' + S.members.map(function (m) {
+        return '<button data-act="pick-me" data-id="' + m.id + '"><span class="av" style="background:' + esc(m.color) + '">' + esc(initials(m.name)) + '</span>' + esc(m.name) + '</button>';
+      }).join('') + '</div>' +
+      '<input id="newName" placeholder="New here? Type your name">' +
+      '<button class="btn primary" data-act="new-me">Add me</button></div>';
+  }
+
+  /* ---------------- events ---------------- */
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    var id = el.getAttribute('data-id');
+    var mid = el.getAttribute('data-mid');
+
+    if (act === 'tab') { S.tab = el.getAttribute('data-tab'); S.qOpen = null; S.personOpen = null; S.chatView = 'list'; S.dmWith = null; S.pickFor = null; render(); return; }
+    if (act === 'back') {
+      if (S.tab === 'chats' && S.chatView !== 'list') { S.chatView = 'list'; S.dmWith = null; }
+      else if (S.tab === 'questions') S.qOpen = null;
+      else if (S.tab === 'people') S.personOpen = null;
+      render(); return;
+    }
+    if (act === 'open-group') { S.chatView = 'group'; S.chatLimit = Math.max(60, S.chatLimit); markSeen(); render(); return; }
+    if (act === 'open-dm') { S.chatView = 'dm'; S.dmWith = parseInt(id, 10); render(); return; }
+    if (act === 'dm-with') { S.tab = 'chats'; S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.personOpen = null; render(); return; }
+    if (act === 'open-q') { S.tab = 'questions'; S.qOpen = S.messages.filter(function (x) { return x.id === parseInt(id, 10); })[0] || null; render(); return; }
+    if (act === 'filter') { S.qFilter = el.getAttribute('data-f'); S.qLimit = 80; render(); return; }
+    if (act === 'q-more') { S.qLimit += 80; render(); return; }
+    if (act === 'load-older') { S.chatLimit += 100; render(); return; }
+    if (act === 'open-person') { S.tab = 'people'; S.personOpen = parseInt(id, 10); render(); return; }
+    if (act === 'bubble') { S.pickFor = (S.pickFor === parseInt(mid, 10)) ? null : parseInt(mid, 10); render(true); return; }
+    if (act === 'pick') { S.pickFor = parseInt(mid, 10); render(true); return; }
+    if (act === 'react') { toggleReaction(parseInt(mid, 10), el.getAttribute('data-emoji')); return; }
+    if (act === 'bump') { bumpQuestion(parseInt(id, 10)); return; }
+    if (act === 'export') { exportCSV(el.getAttribute('data-what')); return; }
+    if (act === 'switch') { S.me = null; localStorage.removeItem('nts_me'); $('overlay').classList.remove('hidden'); renderJoin(); return; }
+    if (act === 'pick-me') {
+      var mm = S.members.filter(function (x) { return x.id === parseInt(id, 10); })[0];
+      if (mm) { S.me = mm; localStorage.setItem('nts_me', String(mm.id)); $('overlay').classList.add('hidden'); markSeen(); render(); }
+      return;
+    }
+    if (act === 'new-me') {
+      var name = ($('newName') && $('newName').value || '').trim();
+      if (!name) { toast('Type your name first'); return; }
+      sb.from('members').insert({ name: name, color: '#1f8a70' }).select().single().then(function (res) {
+        if (res.error) { toast('Could not add: ' + res.error.message); return; }
+        S.members.push(res.data); S.me = res.data;
+        localStorage.setItem('nts_me', String(res.data.id));
+        $('overlay').classList.add('hidden'); markSeen(); render();
+      });
+      return;
+    }
+    if (act === 'send') {
+      var ta = $('msgIn');
+      if (!ta) return;
+      var mode = el.getAttribute('data-mode');
+      if (mode === 'dm') sendDm(ta.value);
+      else if (mode === 'answer' && S.qOpen) sendGroup(ta.value, S.qOpen.id);
+      else sendGroup(ta.value, null);
+      return;
+    }
+    if (act === 'clear-img') { S.pendingImage = null; render(true); return; }
+    if (act === 'lightbox') { openLightbox(el.getAttribute('data-src')); return; }
+  });
+
+  document.addEventListener('change', function (e) {
+    if (e.target.id === 'fileIn') {
+      var f = e.target.files && e.target.files[0];
+      if (f) { S.pendingImage = f; render(true); }
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.target && e.target.id === 'msgIn' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      var btn = $('sendBtn');
+      if (btn) btn.click();
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'msgIn') {
+      e.target.style.height = 'auto';
+      e.target.style.height = Math.min(110, e.target.scrollHeight) + 'px';
+    }
+  });
+
+  function openLightbox(src) {
+    var lb = document.createElement('div');
+    lb.id = 'lightbox';
+    lb.innerHTML = '<img src="' + esc(src) + '" alt="">';
+    lb.onclick = function () { lb.remove(); };
+    document.body.appendChild(lb);
+  }
+
+  /* ---------------- boot ---------------- */
+  render();
+  loadAll().then(function () {
+    subscribe();
+    setInterval(function () { if (S.tab === 'chats' && S.chatView === 'group') markSeen(); }, 60000);
+  }).catch(function (e) {
+    $('main').innerHTML = '<div class="sect" style="padding:30px;text-align:center">Could not load: ' + esc(e.message || e) + '</div>';
+  });
+})();
