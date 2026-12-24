@@ -52,6 +52,8 @@
     chatLastDay: ''
   };
 
+  var REACTIONS = ['👍', '❤️', '😂', '✅', '🤔', '🔥', '🙏', '👏', '🫡', '💯', '🧠', '📚', '😅', '🥹', '🤯', '🫠'];
+
   var ICON = {
     clip: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21.4 11.05l-9.2 9.2a5 5 0 0 1-7.07-7.07l9.2-9.2a3.33 3.33 0 0 1 4.71 4.71l-9.2 9.2a1.67 1.67 0 0 1-2.36-2.36l8.5-8.5"/></svg>',
     mic: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>',
@@ -60,6 +62,21 @@
     media: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>',
     clock: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11h-4v-2h2V7h2z"/></svg>'
   };
+
+  /* ---------------- theme ---------------- */
+  function themePref() { return localStorage.getItem('nts_theme') || 'system'; }
+  function applyTheme() {
+    var pref = themePref();
+    var dark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    var mt = document.querySelector('meta[name="theme-color"]');
+    if (mt) mt.setAttribute('content', dark ? '#202c33' : '#008069');
+  }
+  if (window.matchMedia) {
+    try {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (themePref() === 'system') applyTheme(); });
+    } catch (e) { }
+  }
 
   /* ---------------- helpers ---------------- */
   function mem(id) {
@@ -197,6 +214,14 @@
         if (p.eventType === 'INSERT') {
           if (!S.messages.some(function (x) { return x.id === p.new.id; })) S.messages.push(p.new);
           if (S.chatView === 'group' && p.new.member_id !== S.me.id) S.newWhileAway++;
+          if (document.hidden && !S.pushActive && p.new.member_id !== S.me.id &&
+              typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            try {
+              new Notification(mem(p.new.member_id).name, {
+                body: (p.new.body || 'Photo or file').slice(0, 140), icon: 'icon-192.png', tag: 'nts-' + p.new.id
+              });
+            } catch (e) { }
+          }
         } else if (p.eventType === 'UPDATE') {
           var i = S.messages.findIndex(function (x) { return x.id === p.new.id; });
           if (i >= 0) S.messages[i] = p.new;
@@ -268,6 +293,52 @@
     });
     S.typing = typing; S.online = online;
     renderHeader();
+  }
+
+  /* ---------------- notifications ---------------- */
+  function urlB64ToUint8Array(b64) {
+    var pad = '='.repeat((4 - b64.length % 4) % 4);
+    var base = (b64 + pad).replace(/-/g, '+').replace(/_/g, '/');
+    var raw = atob(base);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  function askNotifications() {
+    if (typeof Notification === 'undefined') { toast('Notifications not supported on this browser'); return; }
+    if (Notification.permission === 'denied') { toast('Notifications are blocked in browser settings'); return; }
+    Notification.requestPermission().then(function (p) {
+      if (p !== 'granted') { toast('Permission not granted'); return; }
+      toast('Notifications enabled');
+      subscribePush();
+      render(true);
+    });
+  }
+
+  function subscribePush() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !CFG.VAPID_PUBLIC) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (sub) {
+        if (sub) return sub;
+        return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(CFG.VAPID_PUBLIC) });
+      });
+    }).then(function (sub) {
+      S.pushActive = true;
+      var j = sub.toJSON();
+      return sb.from('push_subscriptions').upsert({
+        member_id: S.me.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth
+      }, { onConflict: 'endpoint' });
+    }).then(function (res) {
+      if (res && res.error) toast('Push setup failed: ' + res.error.message);
+    }).catch(function (e) { toast('Push setup failed: ' + (e.message || e)); });
+  }
+
+  function refreshPushState() {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription();
+    }).then(function (sub) { S.pushActive = !!sub; }).catch(function () { });
   }
 
   /* ---------------- actions ---------------- */
@@ -936,7 +1007,7 @@
     if (S.pickFor) {
       var p = document.createElement('div');
       p.className = 'picker';
-      p.innerHTML = ['👍', '❤️', '😂', '✅', '🤔', '🔥'].map(function (e) {
+      p.innerHTML = REACTIONS.map(function (e) {
         return '<button data-act="react" data-mid="' + S.pickFor + '" data-emoji="' + e + '">' + e + '</button>';
       }).join('');
       main.appendChild(p);
@@ -1009,8 +1080,15 @@
       '<button class="btn" data-act="export" data-what="questions">⬇ Export questions (CSV)</button>' +
       '<button class="btn" data-act="export" data-what="answers">⬇ Export answers (CSV)</button>' +
       '<button class="btn" data-act="export" data-what="people">⬇ Export people stats (CSV)</button>' +
+      '<div class="sect">Theme</div>' +
+      '<div class="seg">' +
+      [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']].map(function (t) {
+        return '<button class="' + (themePref() === t[0] ? 'on' : '') + '" data-act="theme" data-theme="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') + '</div>' +
       '<div class="sect">App</div>' +
       '<button class="btn primary" data-act="install">' + (deferredPrompt ? 'Install app' : 'Add to home screen') + '</button>' +
+      '<button class="btn" data-act="notify">' +
+      (typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'Notifications on ✓' : 'Enable notifications') + '</button>' +
       '<div class="sect">Settings</div>' +
       '<button class="btn" data-act="switch">Switch user</button>' +
       '<div class="stamp">NEED TO STUDY! · ' + esc(CFG.VERSION) + '</div>';
@@ -1031,6 +1109,7 @@
 
   /* ---------- action sheet (long press) ---------- */
   function openActions(mid, kind) {
+    pushNav();
     buzz(12);
     S.sheet = { mid: mid, kind: kind };
     renderSheet();
@@ -1053,12 +1132,26 @@
     if (!m) { S.sheet = null; el.classList.add('hidden'); return; }
     var mine = kind === 'g' ? m.member_id === S.me.id : m.from_id === S.me.id;
     var who = kind === 'g' ? mem(m.member_id).name : (mine ? 'You' : mem(m.from_id).name);
-    var emojis = kind === 'g' ? ['👍', '❤️', '😂', '✅', '🤔', '🔥'] : [];
+    var readHtml = '';
+    if (kind === 'g') {
+      var readers = [], pending = [];
+      S.members.forEach(function (u) {
+        if (u.id === m.member_id) return;
+        if (u.last_seen_at && new Date(u.last_seen_at) >= new Date(m.created_at)) readers.push(u); else pending.push(u);
+      });
+      readHtml = '<div class="readinfo">' +
+        '<div><b>Read by (' + readers.length + '):</b> ' + (readers.length ? esc(readers.map(function (u) { return u.name; }).join(', ')) : 'no one yet') + '</div>' +
+        '<div style="margin-top:4px"><b>Not yet (' + pending.length + '):</b> ' + (pending.length ? esc(pending.map(function (u) { return u.name; }).join(', ')) : 'everyone') + '</div>' +
+        '</div>';
+    } else if (mine) {
+      readHtml = '<div class="readinfo">' + (m.read_at ? '<b>Read</b> ' + fmtDay(m.read_at) + ' ' + fmtTime(m.read_at) : '<b>Not read yet</b>') + '</div>';
+    }
+    var emojis = kind === 'g' ? REACTIONS : [];
 
     el.classList.remove('hidden');
     el.innerHTML = '<div class="sheet-backdrop" data-act="sheet-close"></div>' +
       '<div class="sheet-card">' +
-      '<div class="sheet-head"><b>' + esc(who) + '</b><span>' + esc(snippet(m.body || (m.image_url ? 'Photo' : ''), 60)) + '</span></div>' +
+      '<div class="sheet-head"><b>' + esc(who) + '</b><span>' + esc(snippet(m.body || (m.image_url ? 'Photo' : m.file_name || ''), 60)) + '</span></div>' + readHtml +
       (emojis.length ? '<div class="sheet-emojis">' + emojis.map(function (e) {
         var on = rxOf(mid).some(function (r) { return r.emoji === e && r.mine; });
         return '<button class="' + (on ? 'on' : '') + '" data-act="react" data-mid="' + mid + '" data-emoji="' + e + '">' + e + '</button>';
@@ -1175,6 +1268,7 @@
     return out;
   }
   function openSearch() {
+    pushNav();
     var ov = $('searchOverlay');
     ov.classList.remove('hidden');
     $('searchIn').value = '';
@@ -1227,8 +1321,8 @@
   }
 
   /* ---------- media & files sheet ---------- */
-  function openMediaSheet() { S.sheet = { type: 'media' }; renderSheet(); }
-  function openDatesSheet() { S.sheet = { type: 'dates' }; renderSheet(); }
+  function openMediaSheet() { pushNav(); S.sheet = { type: 'media' }; renderSheet(); }
+  function openDatesSheet() { pushNav(); S.sheet = { type: 'dates' }; renderSheet(); }
 
   function mediaSheetHTML() {
     var pool = S.chatView === 'dm' ? dmList() : S.messages;
@@ -1316,6 +1410,46 @@
     if (tr && th) th.style.top = (f * Math.max(0, tr.clientHeight - th.offsetHeight)) + 'px';
   }
 
+  /* ---------------- history / back ---------------- */
+  function pushNav() { try { history.pushState({ nts: 1 }, ''); } catch (e) { } }
+  function handleBack() {
+    if (S.sheet) { S.sheet = null; renderSheet(); return; }
+    if (!$('searchOverlay').classList.contains('hidden')) { closeSearch(); return; }
+    if (S.tab === 'chats' && S.chatView !== 'list') { S.chatView = 'list'; S.dmWith = null; S.replyTo = null; renderStrips(); render(); return; }
+    if (S.tab === 'questions' && S.qOpen) { S.qOpen = null; render(); return; }
+    if (S.tab === 'people' && S.personOpen) { S.personOpen = null; render(); return; }
+    if (S.tab !== 'chats') { S.tab = 'chats'; render(); return; }
+  }
+  window.addEventListener('popstate', function () { handleBack(); });
+
+  /* ---------------- auto update check ---------------- */
+  var updateShown = false;
+  function showUpdateBar(v) {
+    if (updateShown) return;
+    updateShown = true;
+    var bar = $('updateBar');
+    if (!bar) { bar = document.createElement('div'); bar.id = 'updateBar'; document.body.appendChild(bar); }
+    bar.classList.remove('hidden');
+    bar.innerHTML = 'New version ready <button data-act="do-update">Update</button>';
+  }
+  function checkUpdate() {
+    if (!window.fetch) return;
+    fetch('config.js?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.text(); })
+      .then(function (txt) {
+        var m = /VERSION:\s*'([^']+)'/.exec(txt);
+        if (m && m[1] !== CFG.VERSION) showUpdateBar(m[1]);
+      })
+      .catch(function () { });
+  }
+  setInterval(checkUpdate, 60000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) {
+      checkUpdate();
+      try { navigator.serviceWorker.getRegistration().then(function (r) { if (r) r.update(); }); } catch (e) { }
+    }
+  });
+
   /* ---------------- events ---------------- */
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]');
@@ -1324,28 +1458,23 @@
     var id = el.getAttribute('data-id');
     var mid = el.getAttribute('data-mid');
 
-    if (act === 'tab') { S.tab = el.getAttribute('data-tab'); S.qOpen = null; S.personOpen = null; S.chatView = 'list'; S.dmWith = null; S.pickFor = null; S.sheet = null; renderSheet(); render(); return; }
-    if (act === 'back') {
-      if (S.tab === 'chats' && S.chatView !== 'list') { S.chatView = 'list'; S.dmWith = null; }
-      else if (S.tab === 'questions') S.qOpen = null;
-      else if (S.tab === 'people') S.personOpen = null;
-      S.replyTo = null; S.sheet = null; renderSheet();
-      render(); return;
-    }
+    if (act === 'tab') { if (el.getAttribute('data-tab') !== S.tab) pushNav(); S.tab = el.getAttribute('data-tab'); S.qOpen = null; S.personOpen = null; S.chatView = 'list'; S.dmWith = null; S.pickFor = null; S.sheet = null; renderSheet(); render(); return; }
+    if (act === 'back') { history.back(); return; }
     if (act === 'open-group') {
+      pushNav();
       S.chatView = 'group';
       S.seenBoundary = S.me.last_seen_at;
       S.chatLimit = Math.max(60, S.chatLimit);
       S.lastRenderedId = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
       markSeen(); render(); return;
     }
-    if (act === 'open-dm') { S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.lastRenderedId = 0; render(); return; }
-    if (act === 'dm-with') { S.tab = 'chats'; S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.personOpen = null; S.lastRenderedId = 0; render(); return; }
-    if (act === 'open-q') { S.tab = 'questions'; S.qOpen = S.byId.get(parseInt(id, 10)) || null; render(); return; }
+    if (act === 'open-dm') { pushNav(); S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.lastRenderedId = 0; render(); return; }
+    if (act === 'dm-with') { pushNav(); S.tab = 'chats'; S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.personOpen = null; S.lastRenderedId = 0; render(); return; }
+    if (act === 'open-q') { pushNav(); S.tab = 'questions'; S.qOpen = S.byId.get(parseInt(id, 10)) || null; render(); return; }
     if (act === 'filter') { S.qFilter = el.getAttribute('data-f'); S.qLimit = 80; render(); return; }
     if (act === 'q-more') { S.qLimit += 80; render(); return; }
     if (act === 'load-older') { S.chatLimit += 100; render(); return; }
-    if (act === 'open-person') { S.tab = 'people'; S.personOpen = parseInt(id, 10); render(); return; }
+    if (act === 'open-person') { pushNav(); S.tab = 'people'; S.personOpen = parseInt(id, 10); render(); return; }
     if (act === 'pick') { S.pickFor = parseInt(mid, 10); render(true); return; }
     if (act === 'react') { toggleReaction(parseInt(mid, 10), el.getAttribute('data-emoji')); return; }
     if (act === 'bump') { bumpQuestion(parseInt(id, 10)); return; }
@@ -1374,6 +1503,9 @@
       return;
     }
     if (act === 'mic') { if (S.recording) stopRec(); else startRec(); return; }
+    if (act === 'theme') { localStorage.setItem('nts_theme', el.getAttribute('data-theme')); applyTheme(); render(true); return; }
+    if (act === 'do-update') { location.reload(); return; }
+    if (act === 'notify') { askNotifications(); return; }
     if (act === 'install') {
       if (deferredPrompt) {
         deferredPrompt.prompt();
@@ -1496,10 +1628,13 @@
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });
   }
+  applyTheme();
   render();
   loadAll().then(function () {
     subscribe();
     initPresence();
+    refreshPushState();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') subscribePush();
     setInterval(function () { if (S.tab === 'chats' && S.chatView === 'group') markSeen(); }, 60000);
   }).catch(function (e) {
     $('main').innerHTML = '<div class="sect" style="padding:30px;text-align:center">Could not load: ' + esc(e.message || e) + '</div>';
