@@ -1,7 +1,7 @@
 /* NEED TO STUDY! service worker — cache shell + web push + reply from notification */
 importScripts('config.js');
 
-var CACHE = 'nts-v7';
+var CACHE = 'nts-v8';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {

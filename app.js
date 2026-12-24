@@ -83,6 +83,27 @@
     for (var i = 0; i < S.members.length; i++) if (S.members[i].id === id) return S.members[i];
     return { id: id, name: 'Unknown', color: '#888' };
   }
+  function isAdmin() { return !!(S.me && S.me.is_admin); }
+  function activeMembers() { return S.members.filter(function (m) { return m.active !== false; }); }
+  function hashPin(pin, salt) {
+    var txt = String(pin) + ':' + salt;
+    if (window.crypto && window.crypto.subtle && window.crypto.subtle.digest) {
+      return window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt)).then(function (buf) {
+        return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      });
+    }
+    var h = 2166136261;
+    for (var i = 0; i < txt.length; i++) { h ^= txt.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return Promise.resolve('f' + (h >>> 0).toString(16));
+  }
+  function loginAs(mm) {
+    S.me = mm;
+    localStorage.setItem('nts_me', String(mm.id));
+    $('overlay').classList.add('hidden');
+    S.adminSwitch = false;
+    markSeen(); initPresence(); render();
+  }
+
   function shortName(name) {
     var p = String(name || '').trim().split(/\s+/);
     if (/^Dr\.?$/i.test(p[0]) && p[1]) return p[0] + ' ' + p[1];
@@ -676,7 +697,7 @@
       (un ? '<span class="badge">' + (un > 99 ? '99+' : un) + '</span>' : '') + '</button>';
 
     html += '<div class="sect">Direct messages</div>';
-    var mine = S.members.filter(function (m) { return m.id !== S.me.id; });
+    var mine = activeMembers().filter(function (m) { return m.id !== S.me.id; });
     var rows = mine.map(function (m) {
       var lastDm = null, unread = 0;
       for (var i = S.dms.length - 1; i >= 0; i--) {
@@ -1016,13 +1037,25 @@
 
   /* ---------- people ---------- */
   function peopleHTML() {
-    var stats = peopleStats().sort(function (a, b) { return b.asked - a.asked; });
-    return stats.map(function (s) {
+    var stats = peopleStats().filter(function (s) { return s.member.active !== false; }).sort(function (a, b) { return b.asked - a.asked; });
+    var head = isAdmin()
+      ? '<button class="btn primary" data-act="admin-add">＋ Add member</button>'
+      : '';
+    var removed = isAdmin() ? S.members.filter(function (m) { return m.active === false; }) : [];
+    var tail = '';
+    if (removed.length) {
+      tail = '<div class="sect">Removed from group</div>' + removed.map(function (m) {
+        return '<button class="pcard" data-act="admin-restore" data-id="' + m.id + '">' +
+          '<div class="av" style="background:#888">' + esc(initials(m.name)) + '</div>' +
+          '<div class="ritem-main"><div class="ritem-t"><span>' + esc(m.name) + '</span><span class="ritem-r">tap to restore</span></div></div></button>';
+      }).join('');
+    }
+    return head + stats.map(function (s) {
       return '<button class="pcard" data-act="open-person" data-id="' + s.member.id + '">' +
         '<div class="av" style="background:' + esc(s.member.color) + '">' + esc(initials(s.member.name)) + '</div>' +
         '<div class="ritem-main"><div class="ritem-t"><span>' + esc(s.member.name) + '</span><span class="ritem-r">' + (s.last ? ago(s.last) : '') + '</span></div>' +
         '<div class="stats">Asked <b>' + s.asked + '</b> · Answered <b>' + s.answered + '</b> · Reactions <b>' + s.rx + '</b></div></div></button>';
-    }).join('');
+    }).join('') + tail;
   }
 
   function renderPerson() {
@@ -1042,7 +1075,15 @@
       '<div class="statgrid"><div class="stat"><b>' + asked.length + '</b><span>asked</span></div>' +
       '<div class="stat"><b>' + answered.length + '</b><span>answered</span></div>' +
       '<div class="stat"><b>' + rx + '</b><span>reactions</span></div></div>' +
-      '<button class="btn primary" data-act="dm-with" data-id="' + u.id + '">Message ' + esc(shortName(u.name)) + '</button>';
+      '<button class="btn primary" data-act="dm-with" data-id="' + u.id + '">Message ' + esc(shortName(u.name)) + '</button>' +
+      (isAdmin() && u.id !== S.me.id
+        ? '<div class="sect">Admin</div>' +
+          '<button class="btn" data-act="admin-switch" data-id="' + u.id + '">Switch to this profile</button>' +
+          '<button class="btn" data-act="admin-toggle" data-id="' + u.id + '">' + (u.is_admin ? 'Remove admin' : 'Make admin') + '</button>' +
+          '<button class="btn" data-act="admin-reset-pin" data-id="' + u.id + '">Reset their PIN</button>' +
+          '<button class="btn danger" data-act="admin-remove" data-id="' + u.id + '">Remove from group</button>'
+        : '') +
+      (u.id === S.me.id && u.is_admin ? '<div class="sect">You are the admin</div>' : '');
 
     html += '<div class="sect">Questions asked</div>';
     if (!asked.length) html += '<div class="sect">none</div>';
@@ -1091,21 +1132,48 @@
       (typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'Notifications on ✓' : 'Enable notifications') + '</button>' +
       '<div class="sect">Settings</div>' +
       '<button class="btn" data-act="refresh-app">⟳ Refresh app (get latest update)</button>' +
-      '<button class="btn" data-act="switch">Switch user</button>' +
+      (isAdmin()
+        ? '<button class="btn" data-act="switch">Switch user (admin)</button>'
+        : '<button class="btn" data-act="signout">Sign out</button>') +
       '<div class="stamp">NEED TO STUDY! · ' + esc(CFG.VERSION) + '</div>';
   }
 
   /* ---------- join overlay ---------- */
-  function renderJoin() {
+  function renderJoin(adminMode) {
     var ov = $('overlay');
     ov.classList.remove('hidden');
-    ov.innerHTML = '<div class="sheet"><h2>Who are you?</h2>' +
-      '<p>Pick your name from the group, or add yourself.</p>' +
-      '<div class="pick">' + S.members.map(function (m) {
-        return '<button data-act="pick-me" data-id="' + m.id + '"><span class="av" style="background:' + esc(m.color) + '">' + esc(initials(m.name)) + '</span>' + esc(m.name) + '</button>';
+    S.adminSwitch = !!adminMode;
+    ov.innerHTML = '<div class="sheet"><h2>' + (S.adminSwitch ? 'Switch profile (admin)' : 'Who are you?') + '</h2>' +
+      '<p>' + (S.adminSwitch
+        ? 'Pick any profile. Admin can switch without a PIN.'
+        : 'Pick your name. First time on a name? You will set a PIN so nobody else can post as you.') + '</p>' +
+      '<div class="pick">' + activeMembers().map(function (m) {
+        return '<button data-act="pick-me" data-id="' + m.id + '"><span class="av" style="background:' + esc(m.color) + '">' + esc(initials(m.name)) + '</span>' + esc(m.name) + (m.pin_hash ? ' 🔒' : '') + '</button>';
       }).join('') + '</div>' +
-      '<input id="newName" placeholder="New here? Type your name">' +
-      '<button class="btn primary" data-act="new-me">Add me</button></div>';
+      (S.adminSwitch ? '' : '<input id="newName" placeholder="New here? Type your name"><button class="btn primary" data-act="new-me">Add me</button>') +
+      '</div>';
+  }
+
+  function askPin(member, mode) {
+    var ov = $('overlay');
+    ov.classList.remove('hidden');
+    ov.innerHTML = '<div class="sheet">' +
+      '<h2>' + (mode === 'verify' ? 'Enter your PIN' : 'Set a PIN for this name') + '</h2>' +
+      '<p><b>' + esc(member.name) + '</b> — ' + (mode === 'verify' ? 'this name is locked.' : 'choose a 4–6 digit PIN so nobody else can post as you.') + '</p>' +
+      '<input id="pinIn" type="password" inputmode="numeric" maxlength="6" placeholder="PIN">' +
+      (mode === 'set' ? '<input id="pin2In" type="password" inputmode="numeric" maxlength="6" placeholder="Confirm PIN">' : '') +
+      '<button class="btn primary" data-act="pin-submit" data-id="' + member.id + '" data-mode="' + mode + '">' + (mode === 'verify' ? 'Unlock' : 'Save PIN') + '</button>' +
+      '<button class="btn" data-act="join-back">← Back</button></div>';
+    setTimeout(function () { var i = $('pinIn'); if (i) i.focus(); }, 60);
+  }
+
+  function adminAddSheet() {
+    var ov = $('overlay');
+    ov.classList.remove('hidden');
+    ov.innerHTML = '<div class="sheet"><h2>Add member</h2><p>They will set their own PIN on first sign-in.</p>' +
+      '<input id="addName" placeholder="Name">' +
+      '<button class="btn primary" data-act="admin-add-save">Add to group</button>' +
+      '<button class="btn" data-act="overlay-close">Cancel</button></div>';
   }
 
   /* ---------- action sheet (long press) ---------- */
@@ -1517,20 +1585,110 @@
       }
       return;
     }
-    if (act === 'switch') { S.me = null; localStorage.removeItem('nts_me'); $('overlay').classList.remove('hidden'); renderJoin(); return; }
+    if (act === 'switch') { if (!isAdmin()) return; S.me = null; localStorage.removeItem('nts_me'); renderJoin(true); return; }
+    if (act === 'signout') { S.me = null; localStorage.removeItem('nts_me'); renderJoin(false); return; }
+    if (act === 'join-back') { S.adminSwitch = false; renderJoin(false); return; }
+    if (act === 'overlay-close') { $('overlay').classList.add('hidden'); return; }
     if (act === 'pick-me') {
       var mm = S.members.filter(function (x) { return x.id === parseInt(id, 10); })[0];
-      if (mm) { S.me = mm; localStorage.setItem('nts_me', String(mm.id)); $('overlay').classList.add('hidden'); markSeen(); initPresence(); render(); }
+      if (!mm) return;
+      if (S.adminSwitch) { loginAs(mm); return; }
+      if (mm.pin_hash) askPin(mm, 'verify'); else askPin(mm, 'set');
+      return;
+    }
+    if (act === 'pin-submit') {
+      var pid = parseInt(id, 10);
+      var pm = S.members.filter(function (x) { return x.id === pid; })[0];
+      var pin = ($('pinIn') && $('pinIn').value || '').trim();
+      if (!pm) return;
+      if (pin.length < 4) { toast('PIN must be at least 4 digits'); return; }
+      if (el.getAttribute('data-mode') === 'set') {
+        var pin2 = ($('pin2In') && $('pin2In').value || '').trim();
+        if (pin !== pin2) { toast('PINs do not match'); return; }
+        hashPin(pin, pm.id).then(function (h) {
+          return sb.from('members').update({ pin_hash: h }).eq('id', pm.id);
+        }).then(function (res) {
+          if (res && res.error) { toast('Could not save PIN: ' + res.error.message); return; }
+          pm.pin_hash = 'set';
+          loginAs(pm);
+        });
+      } else {
+        hashPin(pin, pm.id).then(function (h) {
+          if (h === pm.pin_hash) loginAs(pm); else toast('Wrong PIN');
+        });
+      }
+      return;
+    }
+    if (act === 'admin-add') { adminAddSheet(); return; }
+    if (act === 'admin-add-save') {
+      var nm = ($('addName') && $('addName').value || '').trim();
+      if (!nm) { toast('Type a name'); return; }
+      var palette = ['#1f8a70', '#2d6cdf', '#c0392b', '#8e44ad', '#d68910', '#16a085', '#c2185b', '#5d4037', '#00796b', '#455a64'];
+      sb.from('members').insert({ name: nm, color: palette[S.members.length % palette.length], active: true, is_admin: false })
+        .select().single().then(function (res) {
+          if (res.error) { toast('Could not add: ' + res.error.message); return; }
+          S.members.push(res.data);
+          $('overlay').classList.add('hidden');
+          toast(nm + ' added');
+          render(true);
+        });
+      return;
+    }
+    if (act === 'admin-remove') {
+      var rid = parseInt(id, 10);
+      sb.from('members').update({ active: false }).eq('id', rid).then(function (res) {
+        if (res.error) { toast('Failed'); return; }
+        S.members.forEach(function (m) { if (m.id === rid) m.active = false; });
+        toast('Removed from group');
+        S.personOpen = null; render();
+      });
+      return;
+    }
+    if (act === 'admin-restore') {
+      var sid = parseInt(id, 10);
+      sb.from('members').update({ active: true }).eq('id', sid).then(function (res) {
+        if (res.error) { toast('Failed'); return; }
+        S.members.forEach(function (m) { if (m.id === sid) m.active = true; });
+        toast('Restored');
+        render(true);
+      });
+      return;
+    }
+    if (act === 'admin-toggle') {
+      var tid = parseInt(id, 10);
+      var tm = S.members.filter(function (x) { return x.id === tid; })[0];
+      if (!tm) return;
+      var next = !tm.is_admin;
+      sb.from('members').update({ is_admin: next }).eq('id', tid).then(function (res) {
+        if (res.error) { toast('Failed'); return; }
+        tm.is_admin = next;
+        toast(next ? 'Now admin' : 'Admin removed');
+        render(true);
+      });
+      return;
+    }
+    if (act === 'admin-reset-pin') {
+      var qid = parseInt(id, 10);
+      sb.from('members').update({ pin_hash: null }).eq('id', qid).then(function (res) {
+        if (res.error) { toast('Failed'); return; }
+        S.members.forEach(function (m) { if (m.id === qid) m.pin_hash = null; });
+        toast('PIN cleared — they will set a new one on next sign-in');
+      });
+      return;
+    }
+    if (act === 'admin-switch') {
+      var wid = parseInt(id, 10);
+      var wm = S.members.filter(function (x) { return x.id === wid; })[0];
+      if (wm) { S.personOpen = null; S.tab = 'chats'; loginAs(wm); }
       return;
     }
     if (act === 'new-me') {
       var name = ($('newName') && $('newName').value || '').trim();
       if (!name) { toast('Type your name first'); return; }
-      sb.from('members').insert({ name: name, color: '#1f8a70' }).select().single().then(function (res) {
+      sb.from('members').insert({ name: name, color: '#1f8a70', active: true }).select().single().then(function (res) {
         if (res.error) { toast('Could not add: ' + res.error.message); return; }
-        S.members.push(res.data); S.me = res.data;
-        localStorage.setItem('nts_me', String(res.data.id));
-        $('overlay').classList.add('hidden'); markSeen(); initPresence(); render();
+        S.members.push(res.data);
+        askPin(res.data, 'set');
       });
       return;
     }

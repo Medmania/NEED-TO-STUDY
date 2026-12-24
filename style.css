@@ -316,3 +316,6 @@ mark{background:var(--mark);color:var(--mark-text);border-radius:3px;padding:0 1
 #updateBar{position:fixed;left:50%;transform:translateX(-50%);top:10px;z-index:80;background:var(--wa);color:#fff;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:600;display:flex;gap:10px;align-items:center;box-shadow:0 4px 16px rgba(0,0,0,.3);animation:enter .2s ease both}
 #updateBar button{background:rgba(255,255,255,.22);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700;color:#fff}
 #updateBar.hidden{display:none}
+
+.btn.danger{color:var(--danger)}
+.pinmark{font-size:11px;opacity:.7}
