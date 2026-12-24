@@ -12,6 +12,13 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  var deferredPrompt = null;
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault(); deferredPrompt = e;
+    if (S.tab === 'me') render(true);
+  });
+  window.addEventListener('appinstalled', function () { deferredPrompt = null; toast('App installed'); render(true); });
+
   var S = {
     me: null,
     members: [],
@@ -694,6 +701,8 @@
       '<button class="btn" data-act="export" data-what="questions">⬇ Export questions (CSV)</button>' +
       '<button class="btn" data-act="export" data-what="answers">⬇ Export answers (CSV)</button>' +
       '<button class="btn" data-act="export" data-what="people">⬇ Export people stats (CSV)</button>' +
+      '<div class="sect">App</div>' +
+      '<button class="btn primary" data-act="install">' + (deferredPrompt ? 'Install app' : 'Add to home screen') + '</button>' +
       '<div class="sect">Settings</div>' +
       '<button class="btn" data-act="switch">Switch user</button>' +
       '<div class="stamp">NEED TO STUDY! · ' + esc(CFG.VERSION) + '</div>';
@@ -740,6 +749,15 @@
     if (act === 'react') { toggleReaction(parseInt(mid, 10), el.getAttribute('data-emoji')); return; }
     if (act === 'bump') { bumpQuestion(parseInt(id, 10)); return; }
     if (act === 'export') { exportCSV(el.getAttribute('data-what')); return; }
+    if (act === 'install') {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then(function () { deferredPrompt = null; render(true); });
+      } else {
+        toast('Browser menu → Add to Home screen');
+      }
+      return;
+    }
     if (act === 'switch') { S.me = null; localStorage.removeItem('nts_me'); $('overlay').classList.remove('hidden'); renderJoin(); return; }
     if (act === 'pick-me') {
       var mm = S.members.filter(function (x) { return x.id === parseInt(id, 10); })[0];
@@ -801,6 +819,9 @@
   }
 
   /* ---------------- boot ---------------- */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });
+  }
   render();
   loadAll().then(function () {
     subscribe();
