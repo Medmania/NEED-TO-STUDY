@@ -102,6 +102,7 @@
     $('overlay').classList.add('hidden');
     S.adminSwitch = false;
     markSeen(); initPresence(); render();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') subscribePush();
   }
 
   function shortName(name) {
@@ -286,7 +287,11 @@
   var presence = null, typingTimer = null, myTyping = false;
 
   function initPresence() {
-    if (!S.me || presence) return;
+    if (!S.me) return;
+    if (presence) {
+      try { presence.unsubscribe(); } catch (e) { }
+      presence = null; myTyping = false;
+    }
     presence = sb.channel('nts-presence', { config: { presence: { key: String(S.me.id) } } });
     presence.on('presence', { event: 'sync' }, function () { syncPresence(); });
     presence.subscribe(function (status) {
@@ -515,8 +520,15 @@
       reindex(); render(true);
       sb.from('reactions').delete().eq('id', mine.id).then(function () { });
     } else {
+      var tmpId = -Date.now();
+      S.reactions.push({ id: tmpId, message_id: mid, member_id: S.me.id, emoji: emoji });
+      reindex(); render(true);
       sb.from('reactions').insert({ message_id: mid, member_id: S.me.id, emoji: emoji }).then(function (res) {
-        if (res.error) toast('Reaction failed: ' + res.error.message);
+        if (res.error) {
+          S.reactions = S.reactions.filter(function (r) { return r.id !== tmpId; });
+          reindex(); render(true);
+          toast('Reaction failed: ' + res.error.message);
+        }
       });
     }
     S.sheet = null; renderSheet(); render(true);
@@ -574,7 +586,10 @@
 
   function peopleStats() {
     var by = {};
-    S.members.forEach(function (m) { by[m.id] = { member: m, asked: 0, answered: 0, rx: 0, msgs: 0, last: null }; });
+    S.members.forEach(function (m) {
+      if (m.active === false) return;
+      by[m.id] = { member: m, asked: 0, answered: 0, rx: 0, msgs: 0, last: null };
+    });
     S.messages.forEach(function (m) {
       var s = by[m.member_id]; if (!s) return;
       s.msgs++;
@@ -998,7 +1013,8 @@
   function renderQuestionDetail() {
     var main = $('main');
     main.className = 'list';
-    var q = S.qOpen, st = statusOf(q.id), ans = answersOf(q.id);
+    var q = S.byId.get(S.qOpen.id) || S.qOpen;
+    var st = statusOf(q.id), ans = answersOf(q.id);
     var html = '<div class="qdetail">' +
       '<div class="qtop"><span class="pill ' + st + '">' + label(st) + '</span></div>' +
       (q.image_url ? '<img src="' + esc(q.image_url) + '" style="border-radius:10px;max-height:300px;margin-bottom:8px" data-act="lightbox" data-src="' + esc(q.image_url) + '" alt="">' : '') +
@@ -1150,7 +1166,9 @@
       '<div class="pick">' + activeMembers().map(function (m) {
         return '<button data-act="pick-me" data-id="' + m.id + '"><span class="av" style="background:' + esc(m.color) + '">' + esc(initials(m.name)) + '</span>' + esc(m.name) + (m.pin_hash ? ' 🔒' : '') + '</button>';
       }).join('') + '</div>' +
-      (S.adminSwitch ? '' : '<input id="newName" placeholder="New here? Type your name"><button class="btn primary" data-act="new-me">Add me</button>') +
+      (S.adminSwitch
+        ? '<button class="btn" data-act="switch-cancel">Cancel</button>'
+        : '<input id="newName" placeholder="New here? Type your name"><button class="btn primary" data-act="new-me">Add me</button>') +
       '</div>';
   }
 
@@ -1528,17 +1546,18 @@
     var id = el.getAttribute('data-id');
     var mid = el.getAttribute('data-mid');
 
-    if (act === 'tab') { if (el.getAttribute('data-tab') !== S.tab) pushNav(); S.tab = el.getAttribute('data-tab'); S.qOpen = null; S.personOpen = null; S.chatView = 'list'; S.dmWith = null; S.pickFor = null; S.sheet = null; renderSheet(); render(); return; }
+    if (act === 'tab') { if (el.getAttribute('data-tab') !== S.tab) pushNav(); S.replyTo = null; S.tab = el.getAttribute('data-tab'); S.qOpen = null; S.personOpen = null; S.chatView = 'list'; S.dmWith = null; S.pickFor = null; S.sheet = null; renderSheet(); render(); return; }
     if (act === 'back') { history.back(); return; }
     if (act === 'open-group') {
       pushNav();
+      S.replyTo = null;
       S.chatView = 'group';
       S.seenBoundary = S.me.last_seen_at;
       S.chatLimit = Math.max(60, S.chatLimit);
       S.lastRenderedId = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
       markSeen(); render(); return;
     }
-    if (act === 'open-dm') { pushNav(); S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.lastRenderedId = 0; render(); return; }
+    if (act === 'open-dm') { pushNav(); S.replyTo = null; S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.lastRenderedId = 0; render(); return; }
     if (act === 'dm-with') { pushNav(); S.tab = 'chats'; S.chatView = 'dm'; S.dmWith = parseInt(id, 10); S.personOpen = null; S.lastRenderedId = 0; render(); return; }
     if (act === 'open-q') { pushNav(); S.tab = 'questions'; S.qOpen = S.byId.get(parseInt(id, 10)) || null; render(); return; }
     if (act === 'filter') { S.qFilter = el.getAttribute('data-f'); S.qLimit = 80; render(); return; }
@@ -1588,6 +1607,7 @@
     if (act === 'switch') { if (!isAdmin()) return; S.me = null; localStorage.removeItem('nts_me'); renderJoin(true); return; }
     if (act === 'signout') { S.me = null; localStorage.removeItem('nts_me'); renderJoin(false); return; }
     if (act === 'join-back') { S.adminSwitch = false; renderJoin(false); return; }
+    if (act === 'switch-cancel') { S.adminSwitch = false; $('overlay').classList.add('hidden'); S.me = S.members.filter(function (x) { return x.id === parseInt(localStorage.getItem('nts_me'), 10); })[0] || S.me; render(); return; }
     if (act === 'overlay-close') { $('overlay').classList.add('hidden'); return; }
     if (act === 'pick-me') {
       var mm = S.members.filter(function (x) { return x.id === parseInt(id, 10); })[0];
@@ -1640,7 +1660,9 @@
         if (res.error) { toast('Failed'); return; }
         S.members.forEach(function (m) { if (m.id === rid) m.active = false; });
         toast('Removed from group');
-        S.personOpen = null; render();
+        S.personOpen = null;
+        if (S.dmWith === rid) { S.dmWith = null; S.chatView = 'list'; }
+        render();
       });
       return;
     }
