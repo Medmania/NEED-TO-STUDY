@@ -1090,6 +1090,7 @@
       '<button class="btn" data-act="notify">' +
       (typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'Notifications on ✓' : 'Enable notifications') + '</button>' +
       '<div class="sect">Settings</div>' +
+      '<button class="btn" data-act="refresh-app">⟳ Refresh app (get latest update)</button>' +
       '<button class="btn" data-act="switch">Switch user</button>' +
       '<div class="stamp">NEED TO STUDY! · ' + esc(CFG.VERSION) + '</div>';
   }
@@ -1443,6 +1444,7 @@
       .catch(function () { });
   }
   setInterval(checkUpdate, 60000);
+  setTimeout(checkUpdate, 3000);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) {
       checkUpdate();
@@ -1504,7 +1506,7 @@
     }
     if (act === 'mic') { if (S.recording) stopRec(); else startRec(); return; }
     if (act === 'theme') { localStorage.setItem('nts_theme', el.getAttribute('data-theme')); applyTheme(); render(true); return; }
-    if (act === 'do-update') { location.reload(); return; }
+    if (act === 'do-update' || act === 'refresh-app') { location.reload(); return; }
     if (act === 'notify') { askNotifications(); return; }
     if (act === 'install') {
       if (deferredPrompt) {
@@ -1626,7 +1628,14 @@
 
   /* ---------------- boot ---------------- */
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').then(function (reg) {
+        try { reg.update(); } catch (e) { }
+      }).catch(function () { });
+    });
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      if (e.data && e.data.type === 'nts-reload') location.reload();
+    });
   }
   applyTheme();
   render();

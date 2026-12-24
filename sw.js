@@ -1,7 +1,7 @@
 /* NEED TO STUDY! service worker — cache shell + web push + reply from notification */
 importScripts('config.js');
 
-var CACHE = 'nts-v6';
+var CACHE = 'nts-v7';
 var SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {
@@ -10,8 +10,16 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
-  }).then(function () { return self.clients.claim(); }));
+    var wasUpdate = keys.some(function (k) { return k !== CACHE; });
+    return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }))
+      .then(function () { return self.clients.claim(); })
+      .then(function () {
+        if (!wasUpdate) return;
+        return self.clients.matchAll({ type: 'window' }).then(function (list) {
+          list.forEach(function (c) { c.postMessage({ type: 'nts-reload' }); });
+        });
+      });
+  }));
 });
 
 self.addEventListener('fetch', function (e) {
